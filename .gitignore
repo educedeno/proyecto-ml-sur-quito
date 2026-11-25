@@ -1,0 +1,9 @@
+# HTML original de los anuncios: no se sube (instrucciones del proyecto)
+data/cache/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+data/raw/detail_run.out
+data/raw/icasas_run.out
+data/raw/nuroa_run.out

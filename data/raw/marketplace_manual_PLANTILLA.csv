@@ -1,0 +1,2 @@
+id_registro,recolector,fecha_recoleccion,url_anuncio,tipo_inmueble,precio_usd,area_construccion_m2,area_terreno_m2,habitaciones,banos,medios_banos,estacionamientos,antiguedad_anios,barrio,referencia_ubicacion,latitud,longitud,titulo,descripcion
+mk-001,Integrante 1,2026-11-26,https://www.facebook.com/marketplace/item/000000000000000,Casa,85000,120,150,3,2,1,1,10,Solanda,Cerca del parque de Solanda,,,Casa de 3 dormitorios en Solanda,"Texto del anuncio SIN nombres, teléfonos ni correos"

@@ -1,0 +1,57 @@
+[2026-11-25 10:58:47] casas/sur-quito p1: 31 enlaces, 31 nuevos (total portal: 123.0)
+[2026-11-25 10:58:53] casas/sur-quito p2: 30 enlaces, 30 nuevos (total portal: 123.0)
+[2026-11-25 10:58:55] casas/sur-quito p3: 30 enlaces, 30 nuevos (total portal: 123.0)
+[2026-11-25 10:59:02] casas/sur-quito p4: 30 enlaces, 30 nuevos (total portal: 123.0)
+[2026-11-25 10:59:06] casas/sur-quito p5: 3 enlaces, 3 nuevos (total portal: 123.0)
+[2026-11-25 10:59:11] departamentos/sur-quito p1: 31 enlaces, 31 nuevos (total portal: 65.0)
+[2026-11-25 10:59:16] departamentos/sur-quito p2: 30 enlaces, 30 nuevos (total portal: 65.0)
+[2026-11-25 10:59:23] departamentos/sur-quito p3: 5 enlaces, 5 nuevos (total portal: 65.0)
+[2026-11-25 10:59:23] Índice: 190 filas, 189 anuncios únicos -> icasas_index.csv
+[2026-11-25 10:59:29] Fichas pendientes: 3 (ya descargadas: 0)
+[2026-11-25 10:59:41]   3/3 fichas
+[2026-11-25 10:59:41] Exportado 3 anuncios -> icasas_sur_quito_raw.csv
+[2026-11-25 10:59:56] Fichas pendientes: 3 (ya descargadas: 0)
+[2026-11-25 10:59:57]   3/3 fichas
+[2026-11-25 10:59:57] Exportado 3 anuncios -> icasas_sur_quito_raw.csv
+[2026-11-25 11:00:04] Fichas pendientes: 186 (ya descargadas: 3)
+[2026-11-25 11:00:48]   10/186 fichas
+[2026-11-25 11:01:47]   20/186 fichas
+[2026-11-25 11:02:38]   30/186 fichas
+[2026-11-25 11:03:37]   40/186 fichas
+[2026-11-25 11:04:36]   50/186 fichas
+[2026-11-25 11:05:28]   60/186 fichas
+[2026-11-25 11:06:22]   70/186 fichas
+[2026-11-25 11:07:13]   80/186 fichas
+[2026-11-25 11:08:10]   90/186 fichas
+[2026-11-25 11:09:05]   100/186 fichas
+[2026-11-25 11:09:56]   110/186 fichas
+[2026-11-25 11:10:49]   120/186 fichas
+[2026-11-25 11:11:43]   130/186 fichas
+[2026-11-25 11:12:39]   140/186 fichas
+[2026-11-25 11:13:36]   150/186 fichas
+[2026-11-25 11:14:30]   160/186 fichas
+[2026-11-25 11:15:25]   170/186 fichas
+[2026-11-25 11:16:20]   180/186 fichas
+[2026-11-25 11:16:52]   186/186 fichas
+[2026-11-25 11:16:52] Exportado 189 anuncios -> icasas_sur_quito_raw.csv
+[2026-11-25 11:27:54] Fichas pendientes: 189 (ya descargadas: 0)
+[2026-11-25 11:27:55]   10/189 fichas
+[2026-11-25 11:27:55]   20/189 fichas
+[2026-11-25 11:27:56]   30/189 fichas
+[2026-11-25 11:27:56]   40/189 fichas
+[2026-11-25 11:27:57]   50/189 fichas
+[2026-11-25 11:27:57]   60/189 fichas
+[2026-11-25 11:27:58]   70/189 fichas
+[2026-11-25 11:27:58]   80/189 fichas
+[2026-11-25 11:27:59]   90/189 fichas
+[2026-11-25 11:27:59]   100/189 fichas
+[2026-11-25 11:28:00]   110/189 fichas
+[2026-11-25 11:28:00]   120/189 fichas
+[2026-11-25 11:28:01]   130/189 fichas
+[2026-11-25 11:28:01]   140/189 fichas
+[2026-11-25 11:28:02]   150/189 fichas
+[2026-11-25 11:28:02]   160/189 fichas
+[2026-11-25 11:28:02]   170/189 fichas
+[2026-11-25 11:28:03]   180/189 fichas
+[2026-11-25 11:28:03]   189/189 fichas
+[2026-11-25 11:28:03] Exportado 189 anuncios -> icasas_sur_quito_raw.csv
