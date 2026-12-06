@@ -8,3 +8,5 @@ paso,antes,excluidos,despues
 3b. Coordenadas dentro del Sur de Quito,698,117,581
 4. Precio de oferta en rango plausible (15k–2M USD),581,14,567
 5. Deduplicación dentro y entre portales (mismo inmueble),567,53,514
+6. Regla de alcance: 3 o más de 7 campos clave faltantes,514,98,416
+7. Regla de alcance por tamaño: área construida > 515 m² (P90 del entrenamiento),416,43,373

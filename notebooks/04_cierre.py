@@ -1,22 +1,21 @@
 # %% [markdown]
 # # 4. Conclusiones
 #
-# 1. **Se construyó un dataset original de 514 viviendas únicas** del Sur de Quito (342 casas y 172 departamentos) a partir de 1001 anuncios de tres fuentes: Plusvalía (344), icasas (189) y Nuroa (468).
+# 1. **Se construyó un dataset original del Sur de Quito** a partir de 1001 anuncios de tres fuentes: Plusvalía (344), icasas (189) y Nuroa (468). Tras integrar y deduplicar quedaron **514 viviendas únicas**,
+#    y con las reglas de alcance (anuncios con datos suficientes y hasta ~515 m² construidos) **373 viviendas** (233 casas y 140 departamentos): 293 de entrenamiento y 80 de prueba.
 #    La integración de fuentes fue la parte más delicada: 141 anuncios de Nuroa ya estaban en icasas con el mismo ID, y otros 53 eran la misma vivienda publicada en dos portales o con dos URLs (detectados por precio, área, texto, título y distancia).
 #    También se excluyeron 117 anuncios con coordenadas fuera del sur, 76 cuya ubicación textual era de otra zona (valles o barrios del norte) y 76 terrenos, edificios o locales. Las etiquetas de ubicación de los portales no bastan para delimitar el sector.
 #    No se llegó a 1000 viviendas porque las demás fuentes (Facebook Marketplace, MercadoLibre, Properati, Mitula, Trovit) prohíben o bloquean la extracción automatizada, y las instrucciones piden respetarlo.
-# 2. **El tamaño del inmueble domina el precio de oferta.** El área de construcción, el área total, los baños, la antigüedad y los estacionamientos son las variables de las que más depende el modelo.
-#    Una casa cuesta en mediana unos 115 mil USD y un departamento unos 60 mil. La ubicación aporta menos, pero de forma clara: los precios son mayores hacia La Magdalena y El Recreo, y menores hacia Quitumbe y Guamaní.
-# 3. **Agregar información mejoró el modelo más que cambiar de algoritmo.** Completar campos leyendo la descripción, usar el log de las áreas, el texto del anuncio (TF-IDF, sin cantidades de dinero) y splines de ubicación bajó el MAE de validación de Ridge de 33.4 a 29.0 mil USD y subió el R² de 0.46 a 0.57.
-#    Las zonas dentro del sur casi no aportan: las zonas más caras lo son porque sus casas son más grandes, y el precio por m² es parecido en todo el sur (≈ 470–610 USD/m²).
-#    En cambio, la selección de variables (filter, wrapper o embedded), los ensambles y los modelos más flexibles no redujeron el error de validación.
-# 4. **Ridge y Random Forest no se diferencian estadísticamente** (Wilcoxon p = 0.25; t corregido de Nadeau-Bengio p = 0.79). Ambos reducen el error del baseline en ≈ 43 % (MAE de 51.5 a 29.0 mil USD).
-#    Se eligió **Ridge**: es más simple, más interpretable y sobreajusta mucho menos que Random Forest.
-# 5. **Errores del modelo final:** entrenamiento MAE 20.9 mil (MAPE 17 %), validación MAE 29.0 mil (24 %) y **prueba MAE 37.1 mil USD, RMSE 65.9 mil y R² = 0.64 (27 %)**.
-#    El error de prueba en USD es algo mayor que en validación porque la partición de prueba incluye casas de 580 y 700 mil; en porcentaje son parecidos.
-#    Sirve como referencia para saber si un precio pedido es razonable, sobre todo en los rangos intermedios (50–135 mil USD, error ≈ 21–24 %), pero **no reemplaza un avalúo**.
-# 6. **El error que queda es sobre todo irreducible con estos datos.** Los modelos más flexibles bajan el error de entrenamiento casi a 0 sin mejorar la validación: no es *underfitting*, sino que los anuncios no describen factores que mueven mucho el precio (estado, acabados, calle exacta).
-#    El modelo sobreestima los inmuebles baratos y subestima mucho los caros (> 135 mil: sesgo ≈ −65 mil USD). Para bajar el error haría falta **mejor información de cada inmueble**, no un algoritmo más complejo.
+# 2. **El tamaño del inmueble domina el precio de oferta.** El área de construcción es, de lejos, la variable de la que más depende el modelo, seguida de los estacionamientos, el área total y los baños.
+#    Una casa cuesta en mediana unos 105 mil USD y un departamento unos 59 mil. La ubicación aporta menos: el precio por m² va de ≈ 385 USD/m² (Guamaní, El Pintado) a ≈ 600 USD/m² (Quitumbe, Solanda).
+# 3. **Agregar información y tratar el ruido del precio mejoró el modelo más que cambiar de algoritmo.** La selección *wrapper* de 27 variables, la corrección suave de precios incoherentes al entrenar,
+#    el precio/m² de las casas gemelas (por umbral de similitud) y el factor de escala bajaron el MAPE de validación a **16.6 %**. Los modelos más flexibles (Random Forest, Gradient Boosting, SVR con kernel RBF, redes neuronales) no lo mejoraron.
+# 4. **Ridge es significativamente mejor que Random Forest** (Wilcoxon p ≈ 2·10⁻¹⁵; t corregido de Nadeau-Bengio p = 0.005): MAE de validación 17.2 frente a 20.5 mil USD, y Random Forest gana solo en 11 de 100 *folds*.
+#    Ridge reduce el error del baseline en ≈ 55 % (MAE de 38.0 a 17.2 mil USD) y además es más simple e interpretable.
+# 5. **Errores del modelo final:** entrenamiento MAE 12.3 mil (MAPE 12.2 %), validación MAE 17.2 mil (16.6 %) y **prueba MAE 22.3 mil USD, RMSE 38.7 mil, R² = 0.61 y MAPE 20.2 %** (29 % de las casas dentro de ±10 %).
+#    Sirve como referencia para saber si un precio pedido es razonable, sobre todo en los rangos intermedios (50–135 mil USD, error ≈ 17–19 %), pero **no reemplaza un avalúo**.
+# 6. **El modelo subestima los inmuebles caros** (> 135 mil: sesgo ≈ −57 mil USD) y sobreestima un poco los baratos. Los anuncios no describen factores que mueven mucho el precio (estado, acabados, calle exacta),
+#    así que para bajar el error haría falta **mejor información de cada inmueble**, no un algoritmo más complejo.
 # 7. **Limitaciones:** tres fuentes en línea extraídas en una semana, con campos distintos entre portales; el precio es de oferta y no de cierre; los datos los ingresan los anunciantes (con errores detectados en coordenadas y áreas); y el modelo **no se puede generalizar** a otros sectores de Quito.
 
 # %% [markdown]
@@ -55,6 +54,8 @@
 # [16] icasas.ec, "Casas y departamentos en venta en Sur de Quito." [En línea]. Disponible: https://www.icasas.ec/venta/casas/quito/sur-quito. Accedido: 25 nov. 2026.
 #
 # [17] Nuroa, "Casa Quito Sur – casas en venta en Quito." [En línea]. Disponible: https://www.nuroa.com.ec/venta/casa-quito-sur. Accedido: 25 nov. 2026.
+#
+# [19] Colaboradores de OpenStreetMap, "OpenStreetMap," datos disponibles bajo la Open Database License (ODbL). [En línea]. Disponible: https://www.openstreetmap.org. Accedido: 30 nov. 2026.
 #
 # [18] Anthropic, "Claude," asistente de IA usado para generar y revisar el código de este proyecto. [En línea]. Disponible: https://claude.ai. Accedido: 25 nov. 2026.
 #

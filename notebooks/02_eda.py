@@ -1,7 +1,7 @@
 # %% [markdown]
 # # 2. Análisis exploratorio (EDA) — Sur de Quito
 #
-# **Entrada:** `data/processed/sur_quito_limpio.csv`: 514 inmuebles únicos de tres fuentes, el resultado de `01_limpieza`.
+# **Entrada:** `data/processed/sur_quito_limpio.csv`: 373 inmuebles únicos de tres fuentes dentro del alcance del modelo, el resultado de `01_limpieza`.
 #
 # **Orden de trabajo para evitar fuga de información**
 # 1. Primero se separa el **conjunto de prueba final (20 %)**, antes de mirar relaciones con el precio.
@@ -37,16 +37,13 @@ print(df.shape)
 
 # %% [markdown]
 # ## 2.1 Separación del conjunto de prueba final
-# * **80 % entrenamiento / 20 % prueba**, semilla `42`.
-# * Se usa `GroupShuffleSplit` con `grupo_inmueble`, para que los anuncios de un mismo inmueble queden en el mismo conjunto. Tras la deduplicación cada grupo tiene un solo anuncio, pero se mantiene por seguridad.
-# * Los IDs de cada conjunto se guardan en `data/processed/split.csv` para que los notebooks siguientes usen exactamente la misma partición.
+# * **80 % entrenamiento / 20 % prueba**, semilla `42`, con `GroupShuffleSplit` por `grupo_inmueble` (los anuncios de un mismo inmueble quedan en el mismo conjunto).
+# * La partición se hizo en la limpieza (1.7b2), **antes** de la regla de alcance, y está guardada en `data/processed/split.csv`.
+#   Aquí solo se lee: así el EDA y el modelado usan exactamente la misma partición, y la regla de alcance no cambia qué casas son de prueba.
 
 # %%
-gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
-idx_train, idx_test = next(gss.split(df, groups=df["grupo_inmueble"]))
-df["conjunto"] = "train"
-df.loc[df.index[idx_test], "conjunto"] = "test"
-df[["posting_id", "grupo_inmueble", "conjunto"]].to_csv(DATA / "split.csv", index=False)
+split = pd.read_csv(DATA / "split.csv", dtype={"posting_id": str})
+df = df.merge(split[["posting_id", "conjunto"]], on="posting_id", validate="one_to_one")
 
 train = df[df["conjunto"] == "train"].copy()
 print(df["conjunto"].value_counts())
@@ -358,7 +355,7 @@ plt.show()
 # ## 2.12 Resumen del EDA y decisiones para el modelado
 #
 # **Hallazgos**
-# 1. **Tamaño del dataset:** 514 inmuebles únicos (411 de entrenamiento y 103 de prueba) de tres fuentes (Plusvalía 303, icasas 119, Nuroa 92), extraídos entre el 21 y el 25 de noviembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
+# 1. **Tamaño del dataset:** 373 inmuebles únicos (293 de entrenamiento y 80 de prueba) de tres fuentes (Plusvalía 274, icasas 93, Nuroa 6), extraídos entre el 21 y el 25 de noviembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
 # 2. **Precio:** muy asimétrico (asimetría 4.31; mediana de 85 mil USD y máximo de 1 millón). El logaritmo lo vuelve casi simétrico (asimetría 0.54). Hay casas grandes y renteras de 500 mil a 1 millón.
 # 3. **Tipo de inmueble:** la mediana de una casa (≈ 115 mil USD) casi duplica la de un departamento (≈ 60 mil USD). El tipo es uno de los factores más importantes.
 # 4. **Tamaño:** el área de construcción (ρ = 0.86) y el área total (ρ = 0.78) son las variables más asociadas al precio. Les siguen baños, habitaciones y estacionamientos (ρ entre 0.65 y 0.73). Estas variables están muy correlacionadas entre sí (todas miden "qué tan grande es el inmueble"), lo que favorece la regularización o los modelos de árboles.
