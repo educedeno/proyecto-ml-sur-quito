@@ -67,7 +67,7 @@ print("Directorio de trabajo:", os.getcwd())
 #
 # | Fuente | Motivo |
 # |---|---|
-# | Facebook Marketplace | Exige iniciar sesión y sus términos prohíben la recolección automatizada (aunque se use la cuenta de un integrante); además, los vendedores son personas particulares. |
+# | Facebook Marketplace (scraper) | Exige iniciar sesión y sus términos prohíben la recolección automatizada, así que no se construyó un scraper. **Excepción posterior:** el 9 dic. 2026 un integrante registró 47 casas del sur (43 usables) con ayuda de IA, en bajo volumen y sin datos personales, para tener más casas de precio medio-alto. Es una captura limitada y los términos de Meta prohíben la recolección automatizada; los vendedores son particulares y casi todas son casas renteras (ver sección 1.0b). |
 # | MercadoLibre Ecuador | Su `robots.txt` bloquea explícitamente a los agentes de IA (`ClaudeBot`, `Claude-User`, `GPTBot`...). |
 # | Properati / Proppit, RE/MAX, Mitula, Trovit | Responden 403/401 (acceso bloqueado) a solicitudes automatizadas; usar un navegador con sesión para pasar ese bloqueo sería evadirlo. |
 # | Century 21 Ecuador | Su `robots.txt` declara `ai-train=no` y bloquea a `ClaudeBot`. |

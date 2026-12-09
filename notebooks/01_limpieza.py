@@ -5,6 +5,7 @@
 # * `data/raw/plusvalia_sur_quito_raw.csv`: anuncios de plusvalia.com.
 # * `data/raw/icasas_sur_quito_raw.csv`: anuncios de icasas.ec.
 # * `data/raw/nuroa_sur_quito_raw.csv`: tarjetas de las páginas de resultados de nuroa.com.ec (buscador que agrega otros portales).
+# * `data/raw/marketplace_manual.csv`: 47 casas de Facebook Marketplace capturadas el 9 dic. 2026 por un integrante, con ayuda de IA, en bajo volumen y sin datos personales (ver 1.0b).
 #
 # **Salida:** `data/processed/sur_quito_limpio.csv`, con una fila por inmueble único, y `data/processed/bitacora_limpieza.csv`, con los registros que quedan después de cada filtro.
 #
@@ -29,7 +30,7 @@ OUT_DIR = ROOT / "data" / "processed"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1.0 Integración de las tres fuentes
+# ## 1.0 Integración de las fuentes
 # Las fuentes publican campos distintos. Se llevan a un **esquema común** antes de filtrar:
 #
 # | Campo común | Plusvalía | icasas | Nuroa (tarjeta de resultados) |
@@ -47,6 +48,11 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 #
 # **Nuroa e icasas comparten identificador.** Nuroa toma muchos anuncios de la red Proppit (a la que pertenece icasas) y usa el **mismo ID** del anuncio.
 # Por eso los anuncios de Nuroa que ya están en icasas se eliminan con exactitud por ID (paso 0b), antes de la deduplicación aproximada del paso 5.
+#
+# **1.0b Marketplace (fuente adicional, agregada para tener más casas de precio alto).** Los términos de Facebook Marketplace prohíben la recolección automatizada, así que no hay scraper:
+# un integrante registró 47 casas del sur el 9 dic. 2026 en la plantilla `marketplace_manual_PLANTILLA.csv`, con ayuda de IA, en bajo volumen y sin guardar nombres, teléfonos ni correos.
+# Son vendedores particulares y casi todas son **casas renteras** de 60k a 259k USD: la muestra no es representativa de todo el mercado. Casi no traen coordenadas, características ni habitaciones/baños (quedan como `NaN`).
+# Se excluyen las de Puengasí/Monjas (borde este). Marketplace nunca gana en la deduplicación: si un aviso coincide con otro portal, se conserva el del portal.
 
 # %%
 pv = pd.read_csv(RAW_DIR / "plusvalia_sur_quito_raw.csv", dtype={"posting_id": str})
@@ -72,7 +78,27 @@ nu["area_total_m2"] = np.where(nu["tipo_inmueble"] == "Departamento", nu["area_c
 nu["operacion"], nu["posting_type"], nu["zona_portal"] = "venta", "PROPERTY", "Sur de Quito"
 nu["posting_id"] = "nu-" + nu["posting_id"]
 
-df = pd.concat([pv, ic, nu], ignore_index=True, sort=False)
+# Marketplace: captura manual de casas (data/raw/marketplace_manual.csv, ver 1.0b). Son datos escasos y sin coordenadas.
+mkt_path = RAW_DIR / "marketplace_manual.csv"
+if mkt_path.exists():
+    mk = pd.read_csv(mkt_path)
+    print("Marketplace:", mk.shape)
+    mk = pd.DataFrame({
+        "posting_id": "mk-" + mk["id_registro"].str.replace("mk-", "", regex=False),
+        "fuente": "marketplace", "url": mk["url_anuncio"], "fecha_extraccion": mk["fecha_recoleccion"],
+        "tipo_inmueble": mk["tipo_inmueble"], "operacion": "venta", "moneda": "USD", "posting_type": "PROPERTY",
+        "precio": mk["precio_usd"], "zona_portal": "Sur de Quito",
+        "direccion_barrio": (mk["barrio"].fillna("") + " " + mk["referencia_ubicacion"].fillna("")).str.strip(),
+        "ubicacion_texto": mk["referencia_ubicacion"], "latitud": mk["latitud"], "longitud": mk["longitud"],
+        "area_construccion_m2": mk["area_construccion_m2"], "area_total_m2": mk["area_terreno_m2"],  # casas: total = terreno
+        "habitaciones": mk["habitaciones"], "banos": mk["banos"], "medios_banos": mk["medios_banos"],
+        "estacionamientos": mk["estacionamientos"], "antiguedad_anios": mk["antiguedad_anios"],
+        "titulo": mk["titulo"], "descripcion": mk["descripcion"],
+    })
+else:
+    mk = pd.DataFrame()
+
+df = pd.concat([pv, ic, nu, mk], ignore_index=True, sort=False)
 print(df["fuente"].value_counts())
 df.head(3)
 
@@ -175,11 +201,17 @@ print(df["zona_portal"].value_counts())
 ubic = (df["ubicacion_texto"].fillna("") + " " + df["direccion_barrio"].fillna("") + " " + df["titulo"].fillna("")).str.lower()
 print("Ubicación textual fuera del sur:")
 print(df.loc[ubic.str.contains(NO_SUR), ["posting_id", "zona_portal", "ubicacion_texto", "titulo"]])
+# Marketplace no trae zona del portal: se acepta "Sur de Quito" y se excluye el borde este (Puengasí/Monjas), que linda con los valles.
+BORDE_ESTE = r"puengas|monjas"
 df = paso("3a. Zona del portal aceptada y ubicación textual del sur", df,
-          ~df["zona_portal"].isin(ZONAS_ACEPTADAS) | ubic.str.contains(NO_SUR),
+          ~df["zona_portal"].isin(ZONAS_ACEPTADAS) | ubic.str.contains(NO_SUR)
+          | ((df["fuente"] == "marketplace") & ubic.str.contains(BORDE_ESTE)),
           "zona o ubicación textual fuera del sur (Atahualpa = norte, Chillos, San Antonio...)")
 
 fuera_caja = ~(df["latitud"].between(LAT_MIN, LAT_MAX) & df["longitud"].between(LNG_MIN, LNG_MAX))
+# Marketplace casi nunca publica coordenadas: sin coordenadas se conserva (la ubicación textual ya se revisó en 3a);
+# si las trae y caen fuera del sur, se excluye como en las demás fuentes.
+fuera_caja &= ~((df["fuente"] == "marketplace") & df["latitud"].isna())
 print("\nAnuncios con coordenadas fuera del sur:")
 print(df.loc[fuera_caja, ["posting_id", "zona_portal", "direccion_barrio", "latitud", "longitud"]])
 df = paso("3b. Coordenadas dentro del Sur de Quito", df, fuera_caja, "coordenadas fuera del sur")
@@ -394,7 +426,7 @@ pares.head(15)
 # Los de la regla A tienen casi el mismo texto aunque a veces las coordenadas difieren en varios km: el pin lo pone el anunciante a mano en cada portal.
 
 # %%
-df["_pref_fuente"] = df["fuente"].map({"plusvalia.com": 0, "icasas": 1, "nuroa": 2})
+df["_pref_fuente"] = df["fuente"].map({"plusvalia.com": 0, "icasas": 1, "nuroa": 2, "marketplace": 3})
 df = df.sort_values(["grupo_inmueble", "_pref_fuente", "dias_publicado"], na_position="last")
 df = paso("5. Deduplicación dentro y entre portales (mismo inmueble)", df,
           df.duplicated("grupo_inmueble", keep="first"), "duplicado de otro anuncio (otra URL u otro portal)")
@@ -450,7 +482,7 @@ df["amen_estacionamiento"] = ((df["estacionamientos"] >= 1) | lista.apply(lambda
 # En el modelo se imputan con la moda del entrenamiento.
 amen_cols = [c for c in df.columns if c.startswith("amen_")]
 df[amen_cols] = df[amen_cols].astype(float)
-df.loc[df["fuente"] == "nuroa", amen_cols] = np.nan
+df.loc[df["fuente"].isin(["nuroa", "marketplace"]), amen_cols] = np.nan  # Marketplace tampoco publica características
 
 AMEN = [c for c in df.columns if c.startswith("amen_")]
 frec = df[AMEN].mean().sort_values(ascending=False)
