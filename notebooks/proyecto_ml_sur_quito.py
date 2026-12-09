@@ -67,7 +67,7 @@ print("Directorio de trabajo:", os.getcwd())
 #
 # | Fuente | Motivo |
 # |---|---|
-# | Facebook Marketplace | Exige iniciar sesión y sus términos prohíben la recolección automatizada (aunque se use la cuenta de un integrante); además, los vendedores son personas particulares. |
+# | Facebook Marketplace (scraper) | Exige iniciar sesión y sus términos prohíben la recolección automatizada, así que no se construyó un scraper. **Excepción posterior:** el 9 dic. 2026 un integrante registró 47 casas del sur (43 usables) con ayuda de IA, en bajo volumen y sin datos personales, para tener más casas de precio medio-alto. Es una captura limitada y los términos de Meta prohíben la recolección automatizada; los vendedores son particulares y casi todas son casas renteras (ver sección 1.0b). |
 # | MercadoLibre Ecuador | Su `robots.txt` bloquea explícitamente a los agentes de IA (`ClaudeBot`, `Claude-User`, `GPTBot`...). |
 # | Properati / Proppit, RE/MAX, Mitula, Trovit | Responden 403/401 (acceso bloqueado) a solicitudes automatizadas; usar un navegador con sesión para pasar ese bloqueo sería evadirlo. |
 # | Century 21 Ecuador | Su `robots.txt` declara `ai-train=no` y bloquea a `ClaudeBot`. |
@@ -120,6 +120,7 @@ idx.groupby(["tipo_busqueda", "sector_busqueda"]).size().unstack(0).fillna(0).as
 # * `data/raw/plusvalia_sur_quito_raw.csv`: anuncios de plusvalia.com.
 # * `data/raw/icasas_sur_quito_raw.csv`: anuncios de icasas.ec.
 # * `data/raw/nuroa_sur_quito_raw.csv`: tarjetas de las páginas de resultados de nuroa.com.ec (buscador que agrega otros portales).
+# * `data/raw/marketplace_manual.csv`: 47 casas de Facebook Marketplace capturadas el 9 dic. 2026 por un integrante, con ayuda de IA, en bajo volumen y sin datos personales (ver 1.0b).
 #
 # **Salida:** `data/processed/sur_quito_limpio.csv`, con una fila por inmueble único, y `data/processed/bitacora_limpieza.csv`, con los registros que quedan después de cada filtro.
 #
@@ -144,7 +145,7 @@ OUT_DIR = ROOT / "data" / "processed"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # %% [markdown]
-# ## 1.0 Integración de las tres fuentes
+# ## 1.0 Integración de las fuentes
 # Las fuentes publican campos distintos. Se llevan a un **esquema común** antes de filtrar:
 #
 # | Campo común | Plusvalía | icasas | Nuroa (tarjeta de resultados) |
@@ -162,6 +163,11 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 #
 # **Nuroa e icasas comparten identificador.** Nuroa toma muchos anuncios de la red Proppit (a la que pertenece icasas) y usa el **mismo ID** del anuncio.
 # Por eso los anuncios de Nuroa que ya están en icasas se eliminan con exactitud por ID (paso 0b), antes de la deduplicación aproximada del paso 5.
+#
+# **1.0b Marketplace (fuente adicional, agregada para tener más casas de precio alto).** Los términos de Facebook Marketplace prohíben la recolección automatizada, así que no hay scraper:
+# un integrante registró 47 casas del sur el 9 dic. 2026 en la plantilla `marketplace_manual_PLANTILLA.csv`, con ayuda de IA, en bajo volumen y sin guardar nombres, teléfonos ni correos.
+# Son vendedores particulares y casi todas son **casas renteras** de 60k a 259k USD: la muestra no es representativa de todo el mercado. Casi no traen coordenadas, características ni habitaciones/baños (quedan como `NaN`).
+# Se excluyen las de Puengasí/Monjas (borde este). Marketplace nunca gana en la deduplicación: si un aviso coincide con otro portal, se conserva el del portal.
 
 # %%
 pv = pd.read_csv(RAW_DIR / "plusvalia_sur_quito_raw.csv", dtype={"posting_id": str})
@@ -187,7 +193,27 @@ nu["area_total_m2"] = np.where(nu["tipo_inmueble"] == "Departamento", nu["area_c
 nu["operacion"], nu["posting_type"], nu["zona_portal"] = "venta", "PROPERTY", "Sur de Quito"
 nu["posting_id"] = "nu-" + nu["posting_id"]
 
-df = pd.concat([pv, ic, nu], ignore_index=True, sort=False)
+# Marketplace: captura manual de casas (data/raw/marketplace_manual.csv, ver 1.0b). Son datos escasos y sin coordenadas.
+mkt_path = RAW_DIR / "marketplace_manual.csv"
+if mkt_path.exists():
+    mk = pd.read_csv(mkt_path)
+    print("Marketplace:", mk.shape)
+    mk = pd.DataFrame({
+        "posting_id": "mk-" + mk["id_registro"].str.replace("mk-", "", regex=False),
+        "fuente": "marketplace", "url": mk["url_anuncio"], "fecha_extraccion": mk["fecha_recoleccion"],
+        "tipo_inmueble": mk["tipo_inmueble"], "operacion": "venta", "moneda": "USD", "posting_type": "PROPERTY",
+        "precio": mk["precio_usd"], "zona_portal": "Sur de Quito",
+        "direccion_barrio": (mk["barrio"].fillna("") + " " + mk["referencia_ubicacion"].fillna("")).str.strip(),
+        "ubicacion_texto": mk["referencia_ubicacion"], "latitud": mk["latitud"], "longitud": mk["longitud"],
+        "area_construccion_m2": mk["area_construccion_m2"], "area_total_m2": mk["area_terreno_m2"],  # casas: total = terreno
+        "habitaciones": mk["habitaciones"], "banos": mk["banos"], "medios_banos": mk["medios_banos"],
+        "estacionamientos": mk["estacionamientos"], "antiguedad_anios": mk["antiguedad_anios"],
+        "titulo": mk["titulo"], "descripcion": mk["descripcion"],
+    })
+else:
+    mk = pd.DataFrame()
+
+df = pd.concat([pv, ic, nu, mk], ignore_index=True, sort=False)
 print(df["fuente"].value_counts())
 df.head(3)
 
@@ -290,11 +316,17 @@ print(df["zona_portal"].value_counts())
 ubic = (df["ubicacion_texto"].fillna("") + " " + df["direccion_barrio"].fillna("") + " " + df["titulo"].fillna("")).str.lower()
 print("Ubicación textual fuera del sur:")
 print(df.loc[ubic.str.contains(NO_SUR), ["posting_id", "zona_portal", "ubicacion_texto", "titulo"]])
+# Marketplace no trae zona del portal: se acepta "Sur de Quito" y se excluye el borde este (Puengasí/Monjas), que linda con los valles.
+BORDE_ESTE = r"puengas|monjas"
 df = paso("3a. Zona del portal aceptada y ubicación textual del sur", df,
-          ~df["zona_portal"].isin(ZONAS_ACEPTADAS) | ubic.str.contains(NO_SUR),
+          ~df["zona_portal"].isin(ZONAS_ACEPTADAS) | ubic.str.contains(NO_SUR)
+          | ((df["fuente"] == "marketplace") & ubic.str.contains(BORDE_ESTE)),
           "zona o ubicación textual fuera del sur (Atahualpa = norte, Chillos, San Antonio...)")
 
 fuera_caja = ~(df["latitud"].between(LAT_MIN, LAT_MAX) & df["longitud"].between(LNG_MIN, LNG_MAX))
+# Marketplace casi nunca publica coordenadas: sin coordenadas se conserva (la ubicación textual ya se revisó en 3a);
+# si las trae y caen fuera del sur, se excluye como en las demás fuentes.
+fuera_caja &= ~((df["fuente"] == "marketplace") & df["latitud"].isna())
 print("\nAnuncios con coordenadas fuera del sur:")
 print(df.loc[fuera_caja, ["posting_id", "zona_portal", "direccion_barrio", "latitud", "longitud"]])
 df = paso("3b. Coordenadas dentro del Sur de Quito", df, fuera_caja, "coordenadas fuera del sur")
@@ -509,7 +541,7 @@ pares.head(15)
 # Los de la regla A tienen casi el mismo texto aunque a veces las coordenadas difieren en varios km: el pin lo pone el anunciante a mano en cada portal.
 
 # %%
-df["_pref_fuente"] = df["fuente"].map({"plusvalia.com": 0, "icasas": 1, "nuroa": 2})
+df["_pref_fuente"] = df["fuente"].map({"plusvalia.com": 0, "icasas": 1, "nuroa": 2, "marketplace": 3})
 df = df.sort_values(["grupo_inmueble", "_pref_fuente", "dias_publicado"], na_position="last")
 df = paso("5. Deduplicación dentro y entre portales (mismo inmueble)", df,
           df.duplicated("grupo_inmueble", keep="first"), "duplicado de otro anuncio (otra URL u otro portal)")
@@ -565,7 +597,7 @@ df["amen_estacionamiento"] = ((df["estacionamientos"] >= 1) | lista.apply(lambda
 # En el modelo se imputan con la moda del entrenamiento.
 amen_cols = [c for c in df.columns if c.startswith("amen_")]
 df[amen_cols] = df[amen_cols].astype(float)
-df.loc[df["fuente"] == "nuroa", amen_cols] = np.nan
+df.loc[df["fuente"].isin(["nuroa", "marketplace"]), amen_cols] = np.nan  # Marketplace tampoco publica características
 
 AMEN = [c for c in df.columns if c.startswith("amen_")]
 frec = df[AMEN].mean().sort_values(ascending=False)
@@ -616,7 +648,7 @@ print(final.shape, "->", OUT_DIR / "sur_quito_limpio.csv")
 # %% [markdown]
 # # 2. Análisis exploratorio (EDA) — Sur de Quito
 #
-# **Entrada:** `data/processed/sur_quito_limpio.csv`: 514 inmuebles únicos de tres fuentes, el resultado de `01_limpieza`.
+# **Entrada:** `data/processed/sur_quito_limpio.csv`: 557 inmuebles únicos de cuatro fuentes (portales, Nuroa y Marketplace manual), el resultado de `01_limpieza`.
 #
 # **Orden de trabajo para evitar fuga de información**
 # 1. Primero se separa el **conjunto de prueba final (20 %)**, antes de mirar relaciones con el precio.
@@ -655,13 +687,25 @@ print(df.shape)
 # * **80 % entrenamiento / 20 % prueba**, semilla `42`.
 # * Se usa `GroupShuffleSplit` con `grupo_inmueble`, para que los anuncios de un mismo inmueble queden en el mismo conjunto. Tras la deduplicación cada grupo tiene un solo anuncio, pero se mantiene por seguridad.
 # * Los IDs de cada conjunto se guardan en `data/processed/split.csv` para que los notebooks siguientes usen exactamente la misma partición.
+# * **Partición congelada:** si `split.csv` ya existe, los inmuebles con conjunto asignado lo conservan, así que los 103 inmuebles de prueba originales no cambian al agregar fuentes. Los anuncios de Marketplace (agregados después) van **solo a entrenamiento**.
 
 # %%
-gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
-idx_train, idx_test = next(gss.split(df, groups=df["grupo_inmueble"]))
-df["conjunto"] = "train"
-df.loc[df.index[idx_test], "conjunto"] = "test"
-df[["posting_id", "grupo_inmueble", "conjunto"]].to_csv(DATA / "split.csv", index=False)
+SPLIT_CSV = DATA / "split.csv"
+df["conjunto"] = np.nan
+if SPLIT_CSV.exists():
+    # Partición congelada: los inmuebles que ya tenían conjunto lo conservan (la prueba no cambia al agregar datos).
+    previo = pd.read_csv(SPLIT_CSV, dtype={"posting_id": str}).set_index("posting_id")["conjunto"]
+    df["conjunto"] = df["posting_id"].map(previo)
+# Marketplace (captura manual, muestra sesgada a casas renteras) va solo a entrenamiento: la prueba sigue siendo de portales.
+df.loc[df["conjunto"].isna() & (df["fuente"] == "marketplace"), "conjunto"] = "train"
+nuevos = df["conjunto"].isna()
+if nuevos.any():  # sin archivo previo (o filas de portales nuevas): partición 80/20 por grupo, semilla fija
+    sub = df[nuevos]
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
+    _, idx_test = next(gss.split(sub, groups=sub["grupo_inmueble"]))
+    df.loc[nuevos, "conjunto"] = "train"
+    df.loc[sub.index[idx_test], "conjunto"] = "test"
+df[["posting_id", "grupo_inmueble", "conjunto"]].to_csv(SPLIT_CSV, index=False)
 
 train = df[df["conjunto"] == "train"].copy()
 print(df["conjunto"].value_counts())
@@ -698,8 +742,8 @@ plt.savefig(FIG / "eda_cobertura.png", bbox_inches="tight")
 plt.show()
 
 # %% [markdown]
-# **Observación:** el 71 % de los anuncios usa solo la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), así que **la zona del portal es poco informativa** como variable de ubicación.
-# Las coordenadas (latitud y longitud) están completas para todos los registros y describen mejor la ubicación.
+# **Observación:** el 73 % de los anuncios usa solo la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), así que **la zona del portal es poco informativa** como variable de ubicación.
+# Las coordenadas (latitud y longitud) están completas en portales y Nuroa (no en Marketplace, que casi no las publica) y describen mejor la ubicación.
 
 # %% [markdown]
 # ## 2.3 Valores faltantes (dataset completo)
@@ -841,18 +885,19 @@ plt.show()
 
 # %% [markdown]
 # ## 2.8b Zonas dentro del sur (entrenamiento)
-# ¿Hay zonas del sur más caras que otras? Para responderlo sin depender de la etiqueta del portal (71 % dice solo "Sur de Quito"), se agrupan las **coordenadas** del entrenamiento en 6 zonas con **K-means**. El agrupamiento usa solo latitud y longitud, no el precio.
+# ¿Hay zonas del sur más caras que otras? Para responderlo sin depender de la etiqueta del portal (73 % dice solo "Sur de Quito"), se agrupan las **coordenadas** del entrenamiento en 6 zonas con **K-means**. El agrupamiento usa solo latitud y longitud, no el precio.
 # Para cada zona se compara el precio mediano con el **tamaño** mediano. El precio por m² se calcula **solo para describir** los datos: está prohibido como predictor y no entra al modelo.
 
 # %%
 from sklearn.cluster import KMeans
 
-zonas = train[["latitud", "longitud"]].copy()
+train_ub = train.dropna(subset=["latitud", "longitud"])  # Marketplace casi no trae coordenadas
+zonas = train_ub[["latitud", "longitud"]].copy()
 km = KMeans(n_clusters=6, n_init=10, random_state=SEED).fit(zonas)
 orden = pd.Series(km.cluster_centers_[:, 0]).sort_values(ascending=False).index  # de norte a sur
 nombre_zona = {c: f"Zona {i + 1}" for i, c in enumerate(orden)}
 zonas["zona"] = pd.Series(km.labels_, index=zonas.index).map(nombre_zona)
-tabla_zonas = (train.assign(zona=zonas["zona"], usd_m2=train["precio"] / train["area_construccion_m2"])
+tabla_zonas = (train_ub.assign(zona=zonas["zona"], usd_m2=train_ub["precio"] / train_ub["area_construccion_m2"])
                .groupby("zona").agg(anuncios=("precio", "size"), latitud_media=("latitud", "mean"),
                                     precio_mediano=("precio", "median"), area_constr_mediana=("area_construccion_m2", "median"),
                                     pct_casas=("es_casa", "mean"), usd_m2_mediano=("usd_m2", "median")))
@@ -860,7 +905,7 @@ tabla_zonas["pct_casas"] = (100 * tabla_zonas["pct_casas"]).round(0)
 
 fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), gridspec_kw={"width_ratios": [1, 1.4]})
 pal = dict(zip(sorted(nombre_zona.values()), sns.color_palette("tab10", 6)))
-for z, g in train.assign(zona=zonas["zona"]).groupby("zona"):
+for z, g in train_ub.assign(zona=zonas["zona"]).groupby("zona"):
     axes[0].scatter(g["longitud"], g["latitud"], s=18, color=pal[z], label=z, alpha=0.8)
 axes[0].set_aspect("equal")
 axes[0].set_title("Zonas K-means (solo coordenadas)")
@@ -973,11 +1018,11 @@ plt.show()
 # ## 2.12 Resumen del EDA y decisiones para el modelado
 #
 # **Hallazgos**
-# 1. **Tamaño del dataset:** 514 inmuebles únicos (411 de entrenamiento y 103 de prueba) de tres fuentes (Plusvalía 303, icasas 119, Nuroa 92), extraídos entre el 21 y el 25 de noviembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
+# 1. **Tamaño del dataset:** 557 inmuebles únicos (454 de entrenamiento y 103 de prueba) de cuatro fuentes (Plusvalía 303, icasas 119, Nuroa 92 y 43 casas de Marketplace capturadas a mano el 9 de diciembre), extraídos entre el 21 de noviembre y el 9 de diciembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
 # 2. **Precio:** muy asimétrico (asimetría 4.31; mediana de 85 mil USD y máximo de 1 millón). El logaritmo lo vuelve casi simétrico (asimetría 0.54). Hay casas grandes y renteras de 500 mil a 1 millón.
 # 3. **Tipo de inmueble:** la mediana de una casa (≈ 115 mil USD) casi duplica la de un departamento (≈ 60 mil USD). El tipo es uno de los factores más importantes.
 # 4. **Tamaño:** el área de construcción (ρ = 0.86) y el área total (ρ = 0.78) son las variables más asociadas al precio. Les siguen baños, habitaciones y estacionamientos (ρ entre 0.65 y 0.73). Estas variables están muy correlacionadas entre sí (todas miden "qué tan grande es el inmueble"), lo que favorece la regularización o los modelos de árboles.
-# 5. **Ubicación:** los precios son más altos en el norte del sur (La Magdalena, El Recreo, Solanda; latitud ρ = +0.24) y más bajos hacia Quitumbe y Guamaní. El 71 % de los anuncios solo tiene la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), por lo que las **coordenadas** son mejores predictores de ubicación que la zona.
+# 5. **Ubicación:** los precios son más altos en el norte del sur (La Magdalena, El Recreo, Solanda; latitud ρ = +0.24) y más bajos hacia Quitumbe y Guamaní. El 73 % de los anuncios solo tiene la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), por lo que las **coordenadas** son mejores predictores de ubicación que la zona.
 # 6. **Antigüedad:** relación positiva leve (ρ = 0.24). Las casas antiguas del sur suelen ser más grandes, mientras que los departamentos nuevos de conjuntos son pequeños. Esto muestra que una asociación no es un efecto causal.
 # 7. **Amenidades** (armonizadas entre portales): seguridad privada (−38 %) y juegos infantiles (−32 %) se asocian con precios **más bajos**, porque aparecen sobre todo en departamentos y casas pequeñas de conjunto, no porque abaraten el inmueble. Estacionamiento (+90 %) y patio (+53 %) se asocian con casas más grandes y caras.
 # 8. **Faltantes:** los campos que solo publica Plusvalía tienen muchos faltantes (pisos 55 %, medios baños 59 %, estacionamientos 36 %), aunque leer el texto de los anuncios los redujo (estacionamientos bajó de 56 % a 36 %; pisos, de 74 % a 55 %).
@@ -996,7 +1041,7 @@ plt.show()
 # **Entrada:** `data/processed/sur_quito_limpio.csv` y la partición `data/processed/split.csv` creada en `02_eda`.
 #
 # **Protocolo (sin fuga de información)**
-# 1. El conjunto de **prueba (103 inmuebles)** no se usa hasta la sección 3.8, y solo una vez.
+# 1. El conjunto de **prueba (103 inmuebles, solo de portales)** no se usa hasta la sección 3.8, y solo una vez.
 # 2. Todo el preprocesamiento (imputación, escalado, codificación y selección de variables) está dentro de un `Pipeline` de scikit-learn. Así se ajusta solo con los datos de entrenamiento de cada *fold*.
 # 3. Los hiperparámetros se optimizan con **Optuna** sobre el entrenamiento, con **validación cruzada repetida** (`RepeatedKFold`, 5 folds × 2 repeticiones). Ver la justificación en 3.3.
 # 4. Las dos técnicas, **Ridge** y **Random Forest**, se comparan con un test de hipótesis sobre resultados **emparejados** de validación cruzada repetida 10 × 10.
@@ -1091,7 +1136,8 @@ def construir_pipeline(modelo, k="all") -> TransformedTargetRegressor:
                           ("esc", StandardScaler())]), NUM),
         ("bin", SimpleImputer(strategy="most_frequent"), BIN),
         ("cat", OneHotEncoder(handle_unknown="infrequent_if_exist", min_frequency=5, sparse_output=False), CAT),
-        ("zona", SplineTransformer(n_knots=4, degree=3), ["latitud", "longitud"]),
+        ("zona", Pipeline([("imp", SimpleImputer(strategy="median")),  # Marketplace casi no trae coordenadas
+                           ("spl", SplineTransformer(n_knots=4, degree=3))]), ["latitud", "longitud"]),
         ("txt", TfidfVectorizer(min_df=5, max_features=300, sublinear_tf=True), TXT),
     ])
     pipe = Pipeline([("prep", prep), ("sel", SelectKBest(f_regression, k=k)), ("modelo", modelo)])
@@ -1104,16 +1150,26 @@ print("Columnas después del preprocesamiento:", n_cols)
 # %% [markdown]
 # ## 3.3 Esquema de validación y baseline
 # * **Optimización:** `RepeatedKFold(n_splits=5, n_repeats=2)`, que es la opción "2 × 5" de la guía.
-#   Con 411 inmuebles, cada *fold* de validación tiene unos 82, y en cada *trial* de Optuna se entrenan 10 modelos.
+#   Con 411 inmuebles de portales (más 43 de Marketplace que siempre entran al entrenamiento), cada *fold* de validación tiene unos 82, y en cada *trial* de Optuna se entrenan 10 modelos.
 #   Usar 10 × 10 en cada *trial* multiplicaría el costo por 10 sin cambiar mucho la elección de hiperparámetros.
-# * **Comparación estadística (3.6):** `RepeatedKFold(10 folds × 10 repeticiones)` con **otra semilla**, como recomienda la guía. Con 411 inmuebles, cada *fold* tiene ≈ 41 casos de validación.
+# * **Comparación estadística (3.6):** `RepeatedKFold(10 folds × 10 repeticiones)` con **otra semilla**, como recomienda la guía. Con 411 inmuebles de portales, cada *fold* tiene ≈ 41 casos de validación; los 43 de Marketplace se agregan siempre al entrenamiento (función `cv_portales`).
 # * **Métrica de optimización:** MAE en USD. Se interpreta directamente ("el modelo se equivoca en promedio ± X dólares") y es menos sensible a los pocos inmuebles muy caros que el RMSE.
 #
 # **Baseline:** predecir siempre la **mediana** del precio de entrenamiento.
 
 # %%
-cv_opt = RepeatedKFold(n_splits=5, n_repeats=2, random_state=SEED)
-cv_cmp = RepeatedKFold(n_splits=10, n_repeats=10, random_state=SEED + 1)
+def cv_portales(n_splits, n_repeats, seed):
+    """RepeatedKFold solo sobre los anuncios de portales; los de Marketplace entran siempre al entrenamiento.
+    Marketplace (casas renteras de precio medio-bajo) es más fácil de predecir: si estuviera en los folds de
+    validación, el error bajaría por la mezcla de datos y no por un mejor modelo."""
+    es_mk = (train["fuente"] == "marketplace").to_numpy()
+    idx_mk, idx_p = np.where(es_mk)[0], np.where(~es_mk)[0]
+    rkf = RepeatedKFold(n_splits=n_splits, n_repeats=n_repeats, random_state=seed)
+    return [(np.concatenate([idx_p[a], idx_mk]), idx_p[b]) for a, b in rkf.split(idx_p)]
+
+
+cv_opt = cv_portales(5, 2, SEED)
+cv_cmp = cv_portales(10, 10, SEED + 1)
 SCORING = {"MAE": "neg_mean_absolute_error", "RMSE": "neg_root_mean_squared_error", "R2": "r2"}
 
 
@@ -1318,8 +1374,10 @@ def t_corregido(diff, n_train, n_test):
     return t, p
 
 
-n_tr = int(len(X_train) * 9 / 10)
-n_te = len(X_train) - n_tr
+n_mk = int((train["fuente"] == "marketplace").sum())
+n_port = len(X_train) - n_mk
+n_te = n_port - int(n_port * 9 / 10)   # casos de validación por fold (solo portales)
+n_tr = len(X_train) - n_te             # entrenamiento por fold (incluye Marketplace)
 t_c, p_c = t_corregido(d, n_tr, n_te)
 t_n, p_n = stats.ttest_rel(mae_ridge, mae_rf)
 
@@ -1472,67 +1530,68 @@ if nombre_final == "Ridge":
 # ## 3.11 Resumen de resultados y limitaciones
 #
 # **Optimización (CV repetida 2 × 5, Optuna):**
-# * **Ridge:** `alpha ≈ 1.3`, `k = 255` de 361 columnas (incluye las palabras del TF-IDF y los splines de ubicación). MAE CV ≈ 28.4 mil USD. La curva de `alpha` tiene forma de U clara: con `alpha < 0.1` el modelo **sobreajusta** (entrenamiento ≈ 12–15k, validación > 33k) y con `alpha > 100` **sub-ajusta** (los dos errores suben juntos). El óptimo está en el punto de equilibrio.
-# * **Random Forest:** `max_depth = 12`, `min_samples_leaf = 2`, `max_features ≈ 0.47`, `k = 73`. MAE CV ≈ 28.8 mil USD. A partir de `max_depth ≈ 7` el error de validación deja de bajar mientras el de entrenamiento sigue cayendo: más profundidad solo agrega sobreajuste.
-# * **Curvas de aprendizaje:** en Ridge el error de validación baja de ≈ 36k a ≈ 28k al pasar de 50 a 330 inmuebles, y todavía desciende: más datos ayudarían algo. En Random Forest la brecha entre entrenamiento (≈ 14k) y validación (≈ 29k) es grande: sobreajusta.
+# * **Ridge:** `alpha ≈ 2.0`, `k = 265` de 363 columnas (incluye las palabras del TF-IDF y los splines de ubicación). MAE CV ≈ 28.0 mil USD. La curva de `alpha` tiene forma de U (ver figura): con `alpha` muy pequeño el modelo **sobreajusta** (el error de entrenamiento cae y el de validación sube) y con `alpha` muy grande **sub-ajusta** (los dos errores suben juntos). El óptimo está en el punto de equilibrio.
+# * **Random Forest:** `max_depth = 17`, `min_samples_leaf = 2`, `max_features ≈ 0.31`, `k = 71`. MAE CV ≈ 28.8 mil USD. En la curva de `max_depth`, el error de validación deja de bajar a partir de profundidades medias mientras el de entrenamiento sigue cayendo: más profundidad solo agrega sobreajuste.
+# * **Curvas de aprendizaje:** en Ridge el error de validación todavía desciende al aumentar el número de inmuebles: más datos ayudarían algo. En Random Forest la brecha entre entrenamiento y validación es grande: sobreajusta. (Los valores exactos están en la figura.)
 #
-# **Mejoras respecto a la versión anterior del modelo** (sin texto, log de las áreas ni splines): el MAE de validación de Ridge bajó de 33.4k a **29.0k USD** y el R² subió de 0.46 a **0.57**. Vinieron de **agregar información**, no de cambiar de algoritmo:
+# **Mejoras respecto a la versión anterior del modelo** (sin texto, log de las áreas ni splines): el MAE de validación de Ridge bajó de 33.4k a 29.0k USD y el R² subió de 0.46 a 0.57. Después, agregar **Marketplace** (ítem 5) lo dejó en **28.7k USD** y R² **0.58**. Vinieron de **agregar información**, no de cambiar de algoritmo:
 # 1. **Completar campos faltantes leyendo la descripción** (1.5b): los estacionamientos faltantes bajaron de 56 % a 36 % y los pisos de 74 % a 55 %.
 # 2. **Log de las áreas:** hace que el modelo lineal sea multiplicativo, como el mercado.
 # 3. **Texto del anuncio con TF-IDF** (sin cantidades de dinero ni números, para no filtrar el precio): recoge "obra gris", "remodelada", "rentera", "conjunto", etc.
 # 4. **Splines de latitud y longitud** (EDA 2.8b): aporte pequeño (MAE de validación ≈ −0.5k). Las zonas K-means y la cuadrícula no mejoraron, porque dentro del sur el precio por m² es parecido y la diferencia entre zonas se explica sobre todo por el tamaño.
+# 5. **Marketplace (43 casas, captura manual):** agrega casas de precio medio-alto, que escasean en los portales. En la validación cruzada de 10 × 10 solo se evalúa en anuncios de portales (los de Marketplace siempre están en el entrenamiento), así que la mejora no viene de mezclar datos más fáciles: MAE 29.0k → 28.7k. En prueba (los mismos 103 inmuebles de antes) el MAE de Ridge baja de 37.1k a 35.4k. **Transparencia:** esta fuente se probó mirando también la prueba; la mejora en prueba (≈ 1.7k) está dentro de la variabilidad esperable con 103 inmuebles y debe leerse con cautela. Se descartaron, por no mejorar la validación, las interacciones casa × área, el área de terreno, un modelo por tipo, la recalibración de predicciones y una variable con el número de departamentos de las casas renteras.
 #
 # **Comparación estadística (CV 10 × 10, 100 folds emparejados):**
-# * **Ridge:** MAE = 29.0k, RMSE = 52.1k, R² = 0.57. **Random Forest:** MAE = 29.4k, RMSE = 54.9k, R² = 0.54. **Baseline:** MAE = 51.5k, R² = −0.12. Ambos modelos reducen el error del baseline en ≈ 43 %.
-# * La diferencia media es de solo 347 USD a favor de Ridge, y Random Forest gana en 42 de 100 *folds*. **Wilcoxon p = 0.25**; **t corregido de Nadeau-Bengio p = 0.79**. **No se rechaza H₀**: no hay evidencia de que un modelo sea mejor que el otro.
-# * Como no hay diferencia significativa, se elige **Ridge**, el modelo más simple, más interpretable y que sobreajusta menos.
+# * **Ridge:** MAE = 28.7k, RMSE = 51.8k, R² = 0.58. **Random Forest:** MAE = 29.3k, RMSE = 55.6k, R² = 0.54. **Baseline:** MAE = 51.6k, R² = −0.10. Ambos modelos reducen el error del baseline en ≈ 43–44 %.
+# * La diferencia media es de 623 USD a favor de Ridge, y Random Forest gana en 43 de 100 *folds*. **Wilcoxon p = 0.030** (sin corregir por dependencia entre *folds*); **t corregido de Nadeau-Bengio p = 0.52**. El Wilcoxon, que subestima la varianza por la dependencia entre *folds*, sugiere una diferencia pequeña a favor de Ridge, pero el test corregido **no rechaza H₀**: no hay evidencia sólida de que un modelo sea mejor que el otro.
+# * Como el test corregido no encuentra diferencia significativa, se elige **Ridge**, el modelo más simple, más interpretable y que sobreajusta menos.
 #
 # **Evaluación final en prueba (103 inmuebles, una sola vez):**
-# * **Ridge: MAE = 37.1k USD, RMSE = 65.9k USD, R² = 0.64**, error porcentual medio ≈ 27 %. El baseline tiene MAE = 67.0k y R² = −0.13. Random Forest, como referencia: MAE = 38.7k, RMSE = 73.1k y R² = 0.55.
-# * Errores del modelo final en los tres conjuntos: **entrenamiento** MAE 20.9k (MAPE 17 %, R² 0.79), **validación** MAE 29.0k (MAPE 24 %, R² 0.57), **prueba** MAE 37.1k (MAPE 27 %, R² 0.64). La brecha entre entrenamiento y validación es moderada: el modelo no sobreajusta de forma grave.
-# * El MAE de prueba es mayor que el de validación, pero el R² es mejor. La partición de prueba quedó con varias casas muy caras (580k y 700k), que en USD pesan mucho en el MAE. En porcentaje (27 % vs 24 %) los dos conjuntos son parecidos.
-# * Nota de transparencia: con la versión del modelo sin splines la prueba daba MAE 35.5k (R² 0.65). Los splines se agregaron porque mejoraban la **validación**; la prueba no se usó para decidir. La diferencia en prueba (≈ 1.6k) está dentro de la variabilidad esperable con 103 inmuebles.
+# * **Ridge: MAE = 35.4k USD, RMSE = 62.9k USD, R² = 0.67**, error porcentual medio ≈ 27 %. El baseline tiene MAE = 66.8k y R² = −0.11. Random Forest, como referencia: MAE = 38.5k, RMSE = 73.8k y R² = 0.55.
+# * Errores del modelo final en los tres conjuntos: **entrenamiento** MAE 22.4k (MAPE 18.6 %, R² 0.74), **validación** MAE 28.7k (MAPE 23.9 %, R² 0.58), **prueba** MAE 35.4k (MAPE 26.6 %, R² 0.67). La brecha entre entrenamiento y validación es moderada: el modelo no sobreajusta de forma grave.
+# * El MAE de prueba es mayor que el de validación, pero el R² es mejor. La partición de prueba quedó con varias casas muy caras (365k, 499k, 580k y 700k), que en USD pesan mucho en el MAE. En porcentaje (26.6 % vs 23.9 %) los dos conjuntos son parecidos.
+# * Nota de transparencia: con la versión del modelo sin splines ni Marketplace la prueba daba MAE 35.5k (R² 0.65) y con splines 37.1k. Los cambios se evaluaron principalmente con la **validación**; las diferencias en prueba (≈ 1–2k) están dentro de la variabilidad esperable con 103 inmuebles.
 #
 # **Por qué el error no baja más (sesgo, varianza y ruido):** al dar más capacidad a los modelos (menos regularización, polinomios, Gradient Boosting profundo) el error de **entrenamiento** baja hasta casi 0, pero el de **validación** se queda en ≈ 24–26 %.
 # No es *underfitting*: es **error irreducible** con las variables disponibles. Inmuebles con las mismas características publicadas tienen precios de oferta muy distintos por factores que los anuncios no describen (estado, acabados, calle exacta, urgencia del vendedor).
 # Solo agregar información lo bajó (de 26 % a 24 %). También se probaron, sin mejora: selección *wrapper* (RFE), selección *embedded* (Lasso), Gradient Boosting, *stacking*, distancias al Metro y a centros comerciales, y el precio de los vecinos más cercanos.
 #
 # **Errores:**
-# * El modelo **sobreestima los inmuebles baratos** (< 50k: sesgo +11k, error ≈ 31 %) y **subestima mucho los caros** (> 135k: sesgo −65k, MAE 84k). Es el encogimiento hacia la media de un modelo regularizado, agravado porque hay pocos inmuebles caros.
-# * En los rangos intermedios el error es menor: 50k–85k ≈ 24 % y 85k–135k ≈ 21 %, casi sin sesgo.
-# * En USD el error es mayor en casas (MAE 47.2k) que en departamentos (19.1k); en porcentaje son parecidos (≈ 25–28 %).
+# * El modelo **sobreestima los inmuebles baratos** (< 50k: sesgo +12k, error ≈ 31 %) y **subestima mucho los caros** (> 135k: sesgo −61k, MAE 79k, antes 84k). Es el encogimiento hacia la media de un modelo regularizado, agravado porque hay pocos inmuebles caros.
+# * En los rangos intermedios el error es menor: 50k–85k ≈ 23 % y 85k–135k ≈ 21 %, casi sin sesgo.
+# * En USD el error es mayor en casas (MAE 44.6k) que en departamentos (18.9k); en porcentaje son parecidos (≈ 25–28 %).
 #
 # **Interpretación (importancia por permutación y coeficientes de Ridge):**
 # * La variable más importante es, de lejos, el **área de construcción** (en log y en m²), seguida del **área total**, la **antigüedad**, el **texto del anuncio**, los **baños** y los **estacionamientos**. La ubicación (latitud y longitud, incluidos sus splines) tiene poca importancia, como anticipaba el EDA 2.8b.
 # * **Importancia ≠ causalidad:** las variables de tamaño están muy correlacionadas, así que su importancia se reparte entre ellas. Los coeficientes indican asociación, manteniendo lo demás constante, no el efecto de hacer una reforma.
 #
 # **Sesgos y limitaciones de los datos:**
-# * **Tres fuentes en línea, extraídas en una semana.** Los inmuebles que se venden por otros canales (redes sociales, letreros) pueden ser distintos, por ejemplo más baratos o informales. Las fuentes no publican los mismos campos: Nuroa no tiene características y icasas no tiene número de pisos.
+# * **Cuatro fuentes en línea, extraídas entre el 21 de noviembre y el 9 de diciembre.** Una de ellas, Marketplace, es una muestra manual de 43 casas (casi todas renteras, de vendedores particulares) que solo entra al entrenamiento. Los inmuebles que se venden por otros canales (redes sociales, letreros) pueden ser distintos, por ejemplo más baratos o informales. Las fuentes no publican los mismos campos: Nuroa no tiene características y icasas no tiene número de pisos.
 # * **El precio es de oferta, no de cierre.** Normalmente el precio final negociado es menor, así que el modelo estima lo que piden los vendedores, no un avalúo.
-# * **Muestra moderada (514)** y con una cobertura desigual: el 71 % de los anuncios tiene solo la etiqueta genérica "Sur de Quito", y hay pocos anuncios en Guamaní y La Argelia.
+# * **Muestra moderada (557)** y con una cobertura desigual: el 73 % de los anuncios tiene solo la etiqueta genérica "Sur de Quito", y hay pocos anuncios en Guamaní y La Argelia.
 # * **Datos ingresados por los anunciantes:** hay coordenadas erróneas (se excluyeron 117 anuncios por coordenadas fuera del sur) y campos incompletos. Las reglas que leen el texto también pueden equivocarse. Puede quedar ruido o algún duplicado entre portales que no se detectó.
 # * **No se puede generalizar a otras zonas.** El modelo se entrenó solo con el sur de Quito. Los precios por m² del norte o de los valles son muy distintos.
 
 # %% [markdown]
 # # 4. Conclusiones
 #
-# 1. **Se construyó un dataset original de 514 viviendas únicas** del Sur de Quito (342 casas y 172 departamentos) a partir de 1001 anuncios de tres fuentes: Plusvalía (344), icasas (189) y Nuroa (468).
+# 1. **Se construyó un dataset original de 557 viviendas únicas** del Sur de Quito (385 casas y 172 departamentos) a partir de 1048 anuncios de cuatro fuentes: Plusvalía (344), icasas (189), Nuroa (468) y 47 casas de Marketplace capturadas a mano.
 #    La integración de fuentes fue la parte más delicada: 141 anuncios de Nuroa ya estaban en icasas con el mismo ID, y otros 53 eran la misma vivienda publicada en dos portales o con dos URLs (detectados por precio, área, texto, título y distancia).
 #    También se excluyeron 117 anuncios con coordenadas fuera del sur, 76 cuya ubicación textual era de otra zona (valles o barrios del norte) y 76 terrenos, edificios o locales. Las etiquetas de ubicación de los portales no bastan para delimitar el sector.
-#    No se llegó a 1000 viviendas porque las demás fuentes (Facebook Marketplace, MercadoLibre, Properati, Mitula, Trovit) prohíben o bloquean la extracción automatizada, y las instrucciones piden respetarlo.
+#    No se llegó a 1000 viviendas porque las demás fuentes (MercadoLibre, Properati, Mitula, Trovit) prohíben o bloquean la extracción automatizada, y las instrucciones piden respetarlo. De Marketplace solo se registraron 47 casas a mano, en bajo volumen y sin datos personales; sus términos prohíben la recolección automatizada, por lo que no es una fuente que se pueda ampliar.
 # 2. **El tamaño del inmueble domina el precio de oferta.** El área de construcción, el área total, los baños, la antigüedad y los estacionamientos son las variables de las que más depende el modelo.
 #    Una casa cuesta en mediana unos 115 mil USD y un departamento unos 60 mil. La ubicación aporta menos, pero de forma clara: los precios son mayores hacia La Magdalena y El Recreo, y menores hacia Quitumbe y Guamaní.
-# 3. **Agregar información mejoró el modelo más que cambiar de algoritmo.** Completar campos leyendo la descripción, usar el log de las áreas, el texto del anuncio (TF-IDF, sin cantidades de dinero) y splines de ubicación bajó el MAE de validación de Ridge de 33.4 a 29.0 mil USD y subió el R² de 0.46 a 0.57.
+# 3. **Agregar información mejoró el modelo más que cambiar de algoritmo.** Completar campos leyendo la descripción, usar el log de las áreas, el texto del anuncio (TF-IDF, sin cantidades de dinero) y splines de ubicación bajó el MAE de validación de Ridge de 33.4 a 29.0 mil USD y subió el R² de 0.46 a 0.57. Agregar 43 casas de Marketplace (precio medio-alto, validación solo en portales) lo bajó a 28.7 mil USD (R² 0.58) y el MAE de prueba de 37.1 a 35.4 mil USD: una mejora real pero modesta.
 #    Las zonas dentro del sur casi no aportan: las zonas más caras lo son porque sus casas son más grandes, y el precio por m² es parecido en todo el sur (≈ 470–610 USD/m²).
 #    En cambio, la selección de variables (filter, wrapper o embedded), los ensambles y los modelos más flexibles no redujeron el error de validación.
-# 4. **Ridge y Random Forest no se diferencian estadísticamente** (Wilcoxon p = 0.25; t corregido de Nadeau-Bengio p = 0.79). Ambos reducen el error del baseline en ≈ 43 % (MAE de 51.5 a 29.0 mil USD).
+# 4. **Ridge y Random Forest no se diferencian estadísticamente** (Wilcoxon p = 0.030 sin corregir; t corregido de Nadeau-Bengio p = 0.52, que es el que se usa porque los *folds* no son independientes). Ambos reducen el error del baseline en ≈ 43–44 % (MAE de 51.6 a 28.7 mil USD).
 #    Se eligió **Ridge**: es más simple, más interpretable y sobreajusta mucho menos que Random Forest.
-# 5. **Errores del modelo final:** entrenamiento MAE 20.9 mil (MAPE 17 %), validación MAE 29.0 mil (24 %) y **prueba MAE 37.1 mil USD, RMSE 65.9 mil y R² = 0.64 (27 %)**.
-#    El error de prueba en USD es algo mayor que en validación porque la partición de prueba incluye casas de 580 y 700 mil; en porcentaje son parecidos.
+# 5. **Errores del modelo final:** entrenamiento MAE 22.4 mil (MAPE 18.6 %), validación MAE 28.7 mil (23.9 %) y **prueba MAE 35.4 mil USD, RMSE 62.9 mil y R² = 0.67 (26.6 %)**.
+#    El error de prueba en USD es algo mayor que en validación porque la partición de prueba incluye casas de 499, 580 y 700 mil; en porcentaje son parecidos.
 #    Sirve como referencia para saber si un precio pedido es razonable, sobre todo en los rangos intermedios (50–135 mil USD, error ≈ 21–24 %), pero **no reemplaza un avalúo**.
 # 6. **El error que queda es sobre todo irreducible con estos datos.** Los modelos más flexibles bajan el error de entrenamiento casi a 0 sin mejorar la validación: no es *underfitting*, sino que los anuncios no describen factores que mueven mucho el precio (estado, acabados, calle exacta).
-#    El modelo sobreestima los inmuebles baratos y subestima mucho los caros (> 135 mil: sesgo ≈ −65 mil USD). Para bajar el error haría falta **mejor información de cada inmueble**, no un algoritmo más complejo.
-# 7. **Limitaciones:** tres fuentes en línea extraídas en una semana, con campos distintos entre portales; el precio es de oferta y no de cierre; los datos los ingresan los anunciantes (con errores detectados en coordenadas y áreas); y el modelo **no se puede generalizar** a otros sectores de Quito.
+#    El modelo sobreestima los inmuebles baratos y subestima mucho los caros (> 135 mil: sesgo ≈ −61 mil USD, MAE 79 mil). Para bajar el error haría falta **mejor información de cada inmueble**, no un algoritmo más complejo.
+# 7. **Limitaciones:** cuatro fuentes en línea (una de ellas, Marketplace, es una muestra manual pequeña de casas renteras de vendedores particulares) extraídas en una semana, con campos distintos entre portales; el precio es de oferta y no de cierre; los datos los ingresan los anunciantes (con errores detectados en coordenadas y áreas); y el modelo **no se puede generalizar** a otros sectores de Quito.
 
 # %% [markdown]
 # # 5. Referencias

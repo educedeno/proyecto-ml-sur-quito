@@ -50,7 +50,7 @@ Salidas en `data/raw/`:
 
 ### Fuente y criterios de búsqueda
 
-- **Fuentes:** plusvalia.com (21 nov. 2026), icasas.ec y nuroa.com.ec (25 nov. 2026). Facebook Marketplace, MercadoLibre, Properati, Mitula, Trovit y Century 21 se descartaron porque prohíben o bloquean la extracción automatizada (detalle en el notebook, sección "Extracción").
+- **Fuentes:** plusvalia.com (21 nov. 2026), icasas.ec y nuroa.com.ec (25 nov. 2026) y 47 casas de Facebook Marketplace registradas a mano el 9 dic. 2026 (`data/raw/marketplace_manual.csv`: captura de un integrante con ayuda de IA, bajo volumen, sin datos personales; sus términos prohíben la recolección automatizada, así que no hay scraper ni se puede ampliar de forma automática). MercadoLibre, Properati, Mitula, Trovit y Century 21 se descartaron porque prohíben o bloquean la extracción automatizada (detalle en el notebook, sección "Extracción").
 - **Detalle de Plusvalía** (las otras fuentes usan la zona "Sur de Quito" de cada portal):
 - **Operación:** venta. **Tipos:** `casas` y `departamentos` (se excluyen arriendos y terrenos desde la URL de búsqueda).
 - **Sectores:** zona general `sur-de-quito` del portal + barrios del sur que el portal publica como zona aparte:
@@ -68,21 +68,21 @@ Salidas en `data/raw/`:
 
 ## 2. Limpieza y deduplicación
 
-Notebook: `notebooks/01_limpieza.ipynb` (fuente editable: `notebooks/01_limpieza.py`, formato `# %%`). Integra las tres fuentes en un esquema común y elimina la misma vivienda publicada en varios portales.
+Notebook: `notebooks/01_limpieza.ipynb` (fuente editable: `notebooks/01_limpieza.py`, formato `# %%`). Integra las cuatro fuentes en un esquema común y elimina la misma vivienda publicada en varios portales.
 Salidas en `data/processed/`: `sur_quito_limpio.csv` (dataset final), `bitacora_limpieza.csv`, `registros_excluidos.csv`.
 
 | Paso | Antes | Excluidos | Después |
 |---|---|---|---|
-| 0. Anuncios únicos por ID de cada fuente (Plusvalía 344 + icasas 189 + Nuroa 468) | 1001 | 0 | 1001 |
-| 0b. Nuroa: anuncios que ya están en icasas (mismo ID) | 1001 | 141 | 860 |
-| 1. Venta + USD + precio + aviso individual | 860 | 10 | 850 |
-| 2. Casa/Departamento; sin terrenos, edificios ni propiedades comerciales | 850 | 76 | 774 |
-| 3a. Zona del portal y ubicación textual del sur (fuera Atahualpa, valles, barrios del norte…) | 774 | 76 | 698 |
-| 3b. Coordenadas dentro del sur (lat −0.400 a −0.215, lng −78.600 a −78.490) | 698 | 117 | 581 |
-| 4. Precio de oferta entre 15k y 2M USD | 581 | 14 | 567 |
-| 5. Deduplicación dentro y entre portales (precio, área, texto, título, distancia) | 567 | 53 | **514** |
+| 0. Anuncios únicos por ID de cada fuente (Plusvalía 344 + icasas 189 + Nuroa 468 + Marketplace 47) | 1048 | 0 | 1048 |
+| 0b. Nuroa: anuncios que ya están en icasas (mismo ID) | 1048 | 141 | 907 |
+| 1. Venta + USD + precio + aviso individual | 907 | 10 | 897 |
+| 2. Casa/Departamento; sin terrenos, edificios ni propiedades comerciales | 897 | 77 | 820 |
+| 3a. Zona del portal y ubicación textual del sur (fuera Atahualpa, valles, barrios del norte…; Marketplace: sin Puengasí) | 820 | 79 | 741 |
+| 3b. Coordenadas dentro del sur (lat −0.400 a −0.215, lng −78.600 a −78.490; Marketplace sin coordenadas se conserva) | 741 | 117 | 624 |
+| 4. Precio de oferta entre 15k y 2M USD | 624 | 14 | 610 |
+| 5. Deduplicación dentro y entre portales (precio, área, texto, título, distancia) | 610 | 53 | **557** |
 
-Resultado: **514 inmuebles únicos** (342 casas, 172 departamentos; Plusvalía 303, icasas 119, Nuroa 92). Antes de deduplicar se completan campos faltantes leyendo la descripción (parqueaderos, pisos, dormitorios, áreas, año de construcción), sin leer cantidades de dinero. Los valores imposibles se pasan a `NaN` y el anuncio se conserva. Los pares de duplicados detectados están en `data/processed/pares_duplicados.csv`.
+Resultado: **557 inmuebles únicos** (385 casas, 172 departamentos; Plusvalía 303, icasas 119, Nuroa 92, Marketplace 43). Los 514 inmuebles de portales son los mismos de la versión anterior. Antes de deduplicar se completan campos faltantes leyendo la descripción (parqueaderos, pisos, dormitorios, áreas, año de construcción), sin leer cantidades de dinero. Los valores imposibles se pasan a `NaN` y el anuncio se conserva. Los pares de duplicados detectados están en `data/processed/pares_duplicados.csv`.
 
 ## 3. Análisis exploratorio
 
@@ -102,11 +102,11 @@ Requiere además `scikit-learn`, `scipy`, `optuna`, `matplotlib` y `seaborn`.
 
 | Modelo | MAE CV 10×10 (USD) | MAE prueba (USD) | RMSE prueba (USD) | R² prueba |
 |---|---|---|---|---|
-| Baseline (mediana) | 51.5k | 67.0k | 116.4k | −0.13 |
-| **Ridge (final)** | **29.0k** | **37.1k** | **65.9k** | **0.64** |
-| Random Forest | 29.4k | 38.7k | 73.1k | 0.55 |
+| Baseline (mediana) | 51.6k | 66.8k | 115.2k | −0.11 |
+| **Ridge (final)** | **28.7k** | **35.4k** | **62.9k** | **0.67** |
+| Random Forest | 29.3k | 38.5k | 73.8k | 0.55 |
 
-Errores del modelo final: entrenamiento MAPE 17 %, validación 24 %, prueba 27 %. Ridge vs Random Forest: Wilcoxon p = 0.25, t corregido de Nadeau-Bengio p = 0.79; sin diferencia significativa, se elige el modelo más simple (Ridge).
+Errores del modelo final: entrenamiento MAPE 18.6 %, validación 23.9 %, prueba 26.6 %. Ridge vs Random Forest: Wilcoxon p = 0.030 (sin corregir), t corregido de Nadeau-Bengio p = 0.52; sin diferencia significativa con el test corregido, se elige el modelo más simple (Ridge). Antes de agregar Marketplace: CV 29.0k, prueba 37.1k (R² 0.64). La validación cruzada solo evalúa en anuncios de portales; la prueba sigue siendo de portales (partición congelada).
 El pipeline usa log de las áreas, splines de latitud/longitud y TF-IDF del texto del anuncio (sin cantidades de dinero ni números).
 
 ## Diccionario de datos (crudo)
