@@ -1,7 +1,7 @@
 # %% [markdown]
 # # 2. Análisis exploratorio (EDA) — Sur de Quito
 #
-# **Entrada:** `data/processed/sur_quito_limpio.csv`: 557 inmuebles únicos de cuatro fuentes (portales, Nuroa y Marketplace manual), el resultado de `01_limpieza`.
+# **Entrada:** `data/processed/sur_quito_limpio.csv`: 514 inmuebles únicos de tres fuentes, el resultado de `01_limpieza`.
 #
 # **Orden de trabajo para evitar fuga de información**
 # 1. Primero se separa el **conjunto de prueba final (20 %)**, antes de mirar relaciones con el precio.
@@ -40,25 +40,13 @@ print(df.shape)
 # * **80 % entrenamiento / 20 % prueba**, semilla `42`.
 # * Se usa `GroupShuffleSplit` con `grupo_inmueble`, para que los anuncios de un mismo inmueble queden en el mismo conjunto. Tras la deduplicación cada grupo tiene un solo anuncio, pero se mantiene por seguridad.
 # * Los IDs de cada conjunto se guardan en `data/processed/split.csv` para que los notebooks siguientes usen exactamente la misma partición.
-# * **Partición congelada:** si `split.csv` ya existe, los inmuebles con conjunto asignado lo conservan, así que los 103 inmuebles de prueba originales no cambian al agregar fuentes. Los anuncios de Marketplace (agregados después) van **solo a entrenamiento**.
 
 # %%
-SPLIT_CSV = DATA / "split.csv"
-df["conjunto"] = np.nan
-if SPLIT_CSV.exists():
-    # Partición congelada: los inmuebles que ya tenían conjunto lo conservan (la prueba no cambia al agregar datos).
-    previo = pd.read_csv(SPLIT_CSV, dtype={"posting_id": str}).set_index("posting_id")["conjunto"]
-    df["conjunto"] = df["posting_id"].map(previo)
-# Marketplace (captura manual, muestra sesgada a casas renteras) va solo a entrenamiento: la prueba sigue siendo de portales.
-df.loc[df["conjunto"].isna() & (df["fuente"] == "marketplace"), "conjunto"] = "train"
-nuevos = df["conjunto"].isna()
-if nuevos.any():  # sin archivo previo (o filas de portales nuevas): partición 80/20 por grupo, semilla fija
-    sub = df[nuevos]
-    gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
-    _, idx_test = next(gss.split(sub, groups=sub["grupo_inmueble"]))
-    df.loc[nuevos, "conjunto"] = "train"
-    df.loc[sub.index[idx_test], "conjunto"] = "test"
-df[["posting_id", "grupo_inmueble", "conjunto"]].to_csv(SPLIT_CSV, index=False)
+gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
+idx_train, idx_test = next(gss.split(df, groups=df["grupo_inmueble"]))
+df["conjunto"] = "train"
+df.loc[df.index[idx_test], "conjunto"] = "test"
+df[["posting_id", "grupo_inmueble", "conjunto"]].to_csv(DATA / "split.csv", index=False)
 
 train = df[df["conjunto"] == "train"].copy()
 print(df["conjunto"].value_counts())
@@ -95,8 +83,8 @@ plt.savefig(FIG / "eda_cobertura.png", bbox_inches="tight")
 plt.show()
 
 # %% [markdown]
-# **Observación:** el 73 % de los anuncios usa solo la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), así que **la zona del portal es poco informativa** como variable de ubicación.
-# Las coordenadas (latitud y longitud) están completas en portales y Nuroa (no en Marketplace, que casi no las publica) y describen mejor la ubicación.
+# **Observación:** el 71 % de los anuncios usa solo la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), así que **la zona del portal es poco informativa** como variable de ubicación.
+# Las coordenadas (latitud y longitud) están completas para todos los registros y describen mejor la ubicación.
 
 # %% [markdown]
 # ## 2.3 Valores faltantes (dataset completo)
@@ -238,19 +226,18 @@ plt.show()
 
 # %% [markdown]
 # ## 2.8b Zonas dentro del sur (entrenamiento)
-# ¿Hay zonas del sur más caras que otras? Para responderlo sin depender de la etiqueta del portal (73 % dice solo "Sur de Quito"), se agrupan las **coordenadas** del entrenamiento en 6 zonas con **K-means**. El agrupamiento usa solo latitud y longitud, no el precio.
+# ¿Hay zonas del sur más caras que otras? Para responderlo sin depender de la etiqueta del portal (71 % dice solo "Sur de Quito"), se agrupan las **coordenadas** del entrenamiento en 6 zonas con **K-means**. El agrupamiento usa solo latitud y longitud, no el precio.
 # Para cada zona se compara el precio mediano con el **tamaño** mediano. El precio por m² se calcula **solo para describir** los datos: está prohibido como predictor y no entra al modelo.
 
 # %%
 from sklearn.cluster import KMeans
 
-train_ub = train.dropna(subset=["latitud", "longitud"])  # Marketplace casi no trae coordenadas
-zonas = train_ub[["latitud", "longitud"]].copy()
+zonas = train[["latitud", "longitud"]].copy()
 km = KMeans(n_clusters=6, n_init=10, random_state=SEED).fit(zonas)
 orden = pd.Series(km.cluster_centers_[:, 0]).sort_values(ascending=False).index  # de norte a sur
 nombre_zona = {c: f"Zona {i + 1}" for i, c in enumerate(orden)}
 zonas["zona"] = pd.Series(km.labels_, index=zonas.index).map(nombre_zona)
-tabla_zonas = (train_ub.assign(zona=zonas["zona"], usd_m2=train_ub["precio"] / train_ub["area_construccion_m2"])
+tabla_zonas = (train.assign(zona=zonas["zona"], usd_m2=train["precio"] / train["area_construccion_m2"])
                .groupby("zona").agg(anuncios=("precio", "size"), latitud_media=("latitud", "mean"),
                                     precio_mediano=("precio", "median"), area_constr_mediana=("area_construccion_m2", "median"),
                                     pct_casas=("es_casa", "mean"), usd_m2_mediano=("usd_m2", "median")))
@@ -258,7 +245,7 @@ tabla_zonas["pct_casas"] = (100 * tabla_zonas["pct_casas"]).round(0)
 
 fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), gridspec_kw={"width_ratios": [1, 1.4]})
 pal = dict(zip(sorted(nombre_zona.values()), sns.color_palette("tab10", 6)))
-for z, g in train_ub.assign(zona=zonas["zona"]).groupby("zona"):
+for z, g in train.assign(zona=zonas["zona"]).groupby("zona"):
     axes[0].scatter(g["longitud"], g["latitud"], s=18, color=pal[z], label=z, alpha=0.8)
 axes[0].set_aspect("equal")
 axes[0].set_title("Zonas K-means (solo coordenadas)")
@@ -371,11 +358,11 @@ plt.show()
 # ## 2.12 Resumen del EDA y decisiones para el modelado
 #
 # **Hallazgos**
-# 1. **Tamaño del dataset:** 557 inmuebles únicos (454 de entrenamiento y 103 de prueba) de cuatro fuentes (Plusvalía 303, icasas 119, Nuroa 92 y 43 casas de Marketplace capturadas a mano el 9 de diciembre), extraídos entre el 21 de noviembre y el 9 de diciembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
+# 1. **Tamaño del dataset:** 514 inmuebles únicos (411 de entrenamiento y 103 de prueba) de tres fuentes (Plusvalía 303, icasas 119, Nuroa 92), extraídos entre el 21 y el 25 de noviembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
 # 2. **Precio:** muy asimétrico (asimetría 4.31; mediana de 85 mil USD y máximo de 1 millón). El logaritmo lo vuelve casi simétrico (asimetría 0.54). Hay casas grandes y renteras de 500 mil a 1 millón.
 # 3. **Tipo de inmueble:** la mediana de una casa (≈ 115 mil USD) casi duplica la de un departamento (≈ 60 mil USD). El tipo es uno de los factores más importantes.
 # 4. **Tamaño:** el área de construcción (ρ = 0.86) y el área total (ρ = 0.78) son las variables más asociadas al precio. Les siguen baños, habitaciones y estacionamientos (ρ entre 0.65 y 0.73). Estas variables están muy correlacionadas entre sí (todas miden "qué tan grande es el inmueble"), lo que favorece la regularización o los modelos de árboles.
-# 5. **Ubicación:** los precios son más altos en el norte del sur (La Magdalena, El Recreo, Solanda; latitud ρ = +0.24) y más bajos hacia Quitumbe y Guamaní. El 73 % de los anuncios solo tiene la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), por lo que las **coordenadas** son mejores predictores de ubicación que la zona.
+# 5. **Ubicación:** los precios son más altos en el norte del sur (La Magdalena, El Recreo, Solanda; latitud ρ = +0.24) y más bajos hacia Quitumbe y Guamaní. El 71 % de los anuncios solo tiene la etiqueta genérica "Sur de Quito" (icasas y Nuroa no publican barrio), por lo que las **coordenadas** son mejores predictores de ubicación que la zona.
 # 6. **Antigüedad:** relación positiva leve (ρ = 0.24). Las casas antiguas del sur suelen ser más grandes, mientras que los departamentos nuevos de conjuntos son pequeños. Esto muestra que una asociación no es un efecto causal.
 # 7. **Amenidades** (armonizadas entre portales): seguridad privada (−38 %) y juegos infantiles (−32 %) se asocian con precios **más bajos**, porque aparecen sobre todo en departamentos y casas pequeñas de conjunto, no porque abaraten el inmueble. Estacionamiento (+90 %) y patio (+53 %) se asocian con casas más grandes y caras.
 # 8. **Faltantes:** los campos que solo publica Plusvalía tienen muchos faltantes (pisos 55 %, medios baños 59 %, estacionamientos 36 %), aunque leer el texto de los anuncios los redujo (estacionamientos bajó de 56 % a 36 %; pisos, de 74 % a 55 %).
