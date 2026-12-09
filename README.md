@@ -1,54 +1,52 @@
 # Predicción de precios de oferta de viviendas — Sur de Quito (Grupo 5)
 
-Proyecto ML 202610 (USFQ). Estimación del **precio de oferta** (USD) de casas y
-departamentos en venta en el Sur de Quito a partir de anuncios inmobiliarios en línea.
+Proyecto ML 202610 (USFQ). Estimación del **precio de oferta** (USD) de casas y departamentos en venta
+en el Sur de Quito a partir de anuncios inmobiliarios en línea. Repositorio **privado**: los datos se usan
+solo con fines académicos dentro del curso.
 
-> Repositorio **privado**. Los datos se usan solo con fines académicos dentro del curso.
+## Notebook (informe)
 
-## Notebook principal (informe)
-
-**[`notebooks/proyecto_ml_sur_quito.ipynb`](notebooks/proyecto_ml_sur_quito.ipynb)** —
+[`notebooks/proyecto_ml_sur_quito.ipynb`](notebooks/proyecto_ml_sur_quito.ipynb) —
 [Abrir en Google Colab](https://colab.research.google.com/github/educedeno/proyecto-ml-sur-quito/blob/main/notebooks/proyecto_ml_sur_quito.ipynb)
 
-Para ejecutarlo en Colab: guardar un token de GitHub con acceso de lectura al repo en **Secretos de Colab** con el nombre
-`GITHUB_TOKEN`, y ejecutar todo (≈ 15 min). La primera celda de código clona el repo e instala `optuna`.
+En Colab: guardar un token de GitHub con permiso de lectura de este repositorio en **Secretos de Colab** con el
+nombre `GITHUB_TOKEN` y ejecutar todo (≈ 15 min). La primera celda clona el repositorio e instala las dependencias.
 
 ## Estructura
 
 ```
-notebooks/proyecto_ml_sur_quito.ipynb   # INFORME FINAL (se genera uniendo las secciones 00-04)
-notebooks/00_intro.py ... 04_cierre.py  # fuentes de cada sección (formato # %%); también hay .ipynb por sección
-scraping/plusvalia_scraper.py           # extracción Plusvalía (índice + fichas)
-scraping/icasas_scraper.py              # extracción icasas (índice + fichas)
-scraping/nuroa_scraper.py               # extracción Nuroa (solo páginas de resultados)
-data/raw/                               # salidas del scraper (CSV/JSONL, log)
-data/processed/                         # dataset limpio, bitácora, excluidos, partición train/test
-data/cache/                             # HTML descargado (NO se versiona, .gitignore)
-figures/                                # figuras exportadas por los notebooks
-tools/                                  # py2nb.py (script -> notebook), build_final.py (une secciones)
+notebooks/proyecto_ml_sur_quito.ipynb  # informe: limpieza, EDA, modelado, resultados, conclusiones y referencias
+scraping/                              # extracción: plusvalia_scraper.py, icasas_scraper.py, nuroa_scraper.py, fotos_portada.py
+tools/                                 # procesamiento: extraer_extra.py, enriquecer_osm.py, clip_zero_shot.py
+data/raw/                              # salida de los scrapers (CSV)
+data/external/                         # puntos de interés de OpenStreetMap
+data/processed/                        # dataset limpio, bitácora, excluidos, duplicados y partición train/test
+requirements.txt                       # dependencias
 ```
 
-Para regenerar el notebook final tras editar una sección: `python tools/build_final.py`.
-
-## 1. Extracción
+## Cómo reproducir
 
 ```bash
 pip install -r requirements.txt
-python scraping/plusvalia_scraper.py            # índice + fichas, reanudable
+
+# 1. Extracción (genera data/raw/; reanudable; el HTML descargado queda en data/cache/, que no se sube)
+python scraping/plusvalia_scraper.py
 python scraping/icasas_scraper.py
 python scraping/nuroa_scraper.py
+
+# 2. Variables adicionales (generan data/processed/)
+python tools/extraer_extra.py          # datos extra de las fichas ya descargadas
+python tools/enriquecer_osm.py         # entorno urbano (OpenStreetMap)
+python scraping/fotos_portada.py       # foto principal de cada anuncio (a data/cache/)
+python tools/clip_zero_shot.py         # variables de la foto con CLIP
+
+# 3. Limpieza, EDA y modelado
+# ejecutar notebooks/proyecto_ml_sur_quito.ipynb
 ```
 
-Salidas en `data/raw/`:
+## Procedencia de los datos
 
-| Archivo | Contenido |
-|---|---|
-| `plusvalia_index.csv` | Una fila por anuncio y por búsqueda (tipo × sector × página) |
-| `plusvalia_detail.jsonl` | Una línea por anuncio único (ID del portal) con los datos de la ficha |
-| `plusvalia_sur_quito_raw.csv` | Lo mismo en CSV (UTF-8) |
-| `plusvalia_log.txt` | Bitácora con fechas, conteos y bloqueos |
-
-### Fuente y criterios de búsqueda
+### Fuentes, criterios de búsqueda y fechas
 
 - **Fuentes:** plusvalia.com (21 nov. 2026), icasas.ec y nuroa.com.ec (25 nov. 2026). Facebook Marketplace, MercadoLibre, Properati, Mitula, Trovit y Century 21 se descartaron porque prohíben o bloquean la extracción automatizada (detalle en el notebook, sección "Extracción").
 - **Detalle de Plusvalía** (las otras fuentes usan la zona "Sur de Quito" de cada portal):
@@ -66,10 +64,10 @@ Salidas en `data/raw/`:
 - No se almacenan nombres de anunciantes, teléfonos, WhatsApp ni correos; en la descripción se reemplazan por `[TEL]` / `[EMAIL]`.
 - El HTML original se guarda solo localmente en `data/cache/` para poder reanudar y no se sube al repositorio.
 
-## 2. Limpieza y deduplicación
+## Limpieza y deduplicación
 
-Notebook: `notebooks/01_limpieza.ipynb` (fuente editable: `notebooks/01_limpieza.py`, formato `# %%`). Integra las tres fuentes en un esquema común y elimina la misma vivienda publicada en varios portales.
-Salidas en `data/processed/`: `sur_quito_limpio.csv` (dataset final), `bitacora_limpieza.csv`, `registros_excluidos.csv`.
+Se integran las tres fuentes en un esquema común y se elimina la misma vivienda publicada con distintas URL o en
+varios portales (comparando precio, área, texto, título y distancia). Detalle en la sección 1 del notebook.
 
 | Paso | Antes | Excluidos | Después |
 |---|---|---|---|
@@ -86,22 +84,7 @@ Salidas en `data/processed/`: `sur_quito_limpio.csv` (dataset final), `bitacora_
 
 Resultado: **514 inmuebles únicos** tras deduplicar y **373 dentro del alcance del modelo** (233 casas, 140 departamentos; Plusvalía 274, icasas 93, Nuroa 6): 293 de entrenamiento y 80 de prueba. Antes de deduplicar se completan campos faltantes leyendo la descripción (parqueaderos, pisos, dormitorios, áreas, año de construcción), sin leer cantidades de dinero. Los valores imposibles se pasan a `NaN` y el anuncio se conserva. Los pares de duplicados detectados están en `data/processed/pares_duplicados.csv`.
 
-## 3. Análisis exploratorio
-
-Notebook: `notebooks/02_eda.ipynb` (fuente: `notebooks/02_eda.py`). Figuras en `figures/`.
-Al inicio se separa el **conjunto de prueba final** (80/20, `GroupShuffleSplit` por `grupo_inmueble`, semilla 42; IDs en `data/processed/split.csv`).
-Todo análisis que relaciona variables con el precio, y el t-SNE, usa solo el entrenamiento.
-
-Para regenerar un notebook desde su fuente `.py`: `python tools/py2nb.py notebooks/02_eda.py`.
-
-## 4. Modelado y evaluación
-
-Notebook: `notebooks/03_modelado.ipynb` (fuente: `notebooks/03_modelado.py`; ejecución ≈ 15 min).
-Requiere además `scikit-learn`, `scipy`, `optuna`, `matplotlib` y `seaborn`.
-
-* Pipeline: 27 variables elegidas por selección *wrapper* → imputación (mediana + indicadores) → escalado / one-hot → `SelectKBest(f_regression)` → modelo, dentro de `TransformedTargetRegressor` (log del precio).
-  Envolturas que solo actúan al entrenar: `CorreccionSuave` (acerca a la mediana de su cluster los precios incoherentes), `Gemelas` (precio/m² de las casas parecidas por umbral de similitud, *leave-one-out*) y `FactorEscala` (factor elegido con CV interna).
-* Optimización con Optuna y `RepeatedKFold` 2 × 5. Comparación Ridge vs Random Forest con `RepeatedKFold` 10 × 10, Wilcoxon y t-test corregido de Nadeau-Bengio.
+## Resultados
 
 | Modelo | MAE CV 10×10 (USD) | MAPE CV 10×10 | MAE prueba (USD) | RMSE prueba (USD) | R² prueba | MAPE prueba |
 |---|---|---|---|---|---|---|
@@ -110,9 +93,34 @@ Requiere además `scikit-learn`, `scipy`, `optuna`, `matplotlib` y `seaborn`.
 | Random Forest | 20.5k | 19.5 % | 25.8k | 45.1k | 0.47 | 22.8 % |
 
 Errores del modelo final (MAPE): entrenamiento 12.2 %, validación 16.6 %, prueba 20.2 %. Ridge vs Random Forest: Wilcoxon p ≈ 2·10⁻¹⁵, t corregido de Nadeau-Bengio p = 0.005; Ridge es significativamente mejor y se elige como modelo final (alpha ≈ 0.006, k = 54).
-Experimentos que llevaron a este modelo: carpeta `experimentos_ml_sur_quito/` (fuera del repositorio).
 
-## Diccionario de datos (crudo)
+## Diccionario de datos
+
+### Dataset procesado (`data/processed/sur_quito_limpio.csv`)
+
+| Columna(s) | Descripción | Unidad |
+|---|---|---|
+| `posting_id`, `fuente`, `url`, `fecha_extraccion` | Identificador, portal, URL y fecha de descarga (solo trazabilidad, **no** son predictores) | — |
+| `grupo_inmueble` | Identificador del inmueble tras deduplicar (mantiene juntos sus registros al separar train/test) | — |
+| `fecha_publicacion_aprox`, `dias_publicado` | Fecha estimada de publicación y días publicado | fecha / días |
+| `titulo`, `descripcion`, `texto_modelo` | Texto del anuncio (sin teléfonos ni correos) y texto normalizado | — |
+| `direccion_barrio`, `ubicacion_texto`, `zona_portal`, `latitud`, `longitud` | Ubicación publicada | — / grados |
+| `precio` | **Precio de oferta** (variable objetivo) | USD |
+| `tipo_inmueble`, `es_casa` | Casa o Departamento (`es_casa` = 1 si es casa) | — |
+| `area_total_m2`, `area_construccion_m2` | Superficie del terreno y construida | m² |
+| `habitaciones`, `banos`, `medios_banos`, `estacionamientos`, `num_pisos`, `piso_ubicacion` | Conteos | unidades |
+| `antiguedad_anios`, `a_estrenar` | Antigüedad (0 = a estrenar) e indicador de a estrenar | años / 0-1 |
+| `uso_mixto` | Casa rentera o con locales comerciales | 0-1 |
+| `caracteristicas`, `amen_*` | Lista de amenidades e indicadores de amenidades presentes en ambos portales | — / 0-1 |
+| `clip_*` | Variables de la foto principal obtenidas con CLIP (zero-shot) | probabilidad 0-1 |
+| `osm_dist_*_km`, `osm_*_500m` | Distancia a puntos de interés y número de ellos a 500 m (OpenStreetMap) | km / conteo |
+| `n_fotos`, `anunciante_inmobiliaria`, `aviso_destacado`, `anuncios_del_anunciante` | Datos de la ficha del anuncio | conteo / 0-1 |
+| `credito_vis_vip`, `ascensor`, `amueblado` | Indicadores leídos de la ficha | 0-1 |
+| `frente_m`, `fondo_m` | Frente y fondo del terreno si se publican | m |
+
+Valor vacío = **no publicado** (faltante), distinto de 0.
+
+### Datos crudos (`data/raw/`)
 
 | Columna | Descripción | Unidad |
 |---|---|---|
