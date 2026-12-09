@@ -1,10 +1,10 @@
 paso,antes,excluidos,despues
-0. Anuncios únicos por ID de cada portal (Plusvalía + icasas + Nuroa),1001,0,1001
-0b. Nuroa: excluir anuncios que ya están en icasas (mismo ID),1001,141,860
-1. Venta + USD + precio publicado + aviso individual,860,10,850
-2a. Tipo Casa o Departamento (campo del portal),850,0,850
-2b. Excluir terrenos/edificios/comerciales/arriendos (título),850,76,774
-3a. Zona del portal aceptada y ubicación textual del sur,774,76,698
-3b. Coordenadas dentro del Sur de Quito,698,117,581
-4. Precio de oferta en rango plausible (15k–2M USD),581,14,567
-5. Deduplicación dentro y entre portales (mismo inmueble),567,53,514
+0. Anuncios únicos por ID de cada portal (Plusvalía + icasas + Nuroa),1048,0,1048
+0b. Nuroa: excluir anuncios que ya están en icasas (mismo ID),1048,141,907
+1. Venta + USD + precio publicado + aviso individual,907,10,897
+2a. Tipo Casa o Departamento (campo del portal),897,0,897
+2b. Excluir terrenos/edificios/comerciales/arriendos (título),897,77,820
+3a. Zona del portal aceptada y ubicación textual del sur,820,79,741
+3b. Coordenadas dentro del Sur de Quito,741,117,624
+4. Precio de oferta en rango plausible (15k–2M USD),624,14,610
+5. Deduplicación dentro y entre portales (mismo inmueble),610,53,557
