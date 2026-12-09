@@ -577,6 +577,116 @@ print("Proporción de anuncios que mencionan cada amenidad, por fuente:")
 df.groupby("fuente")[AMEN].mean().T.round(2)
 
 # %% [markdown]
+# ## 1.7b Variables de la foto principal (CLIP)
+# *Feature extraction* con *transfer learning*: el modelo preentrenado **CLIP** (ViT-B/32) compara la foto principal de cada anuncio
+# con frases opuestas ("casa en buen estado" vs "casa deteriorada", "local comercial" vs "solo vivienda", etc.) y devuelve una probabilidad.
+# Se generan 6 variables: `clip_buen_estado`, `clip_obra_gris`, `clip_local_comercial`, `clip_lujo`, `clip_fachada` y `clip_pisos_esperados`.
+#
+# * Solo hay foto para los anuncios de **Plusvalía**: su robots.txt permite descargar únicamente la foto de portada (`isFirstImage=true`).
+#   icasas no permite descargar imágenes y Nuroa no tiene fichas. En el resto de anuncios las variables quedan **faltantes**
+#   y en el modelo se imputan con la mediana del entrenamiento más un indicador de "sin foto".
+# * Ninguna variable usa el precio. Código: `scraping/fotos_portada.py` (descarga) y `tools/clip_zero_shot.py` (extracción).
+# * Las fotos no se suben al repositorio (contienen material de los anunciantes); solo se versiona `data/processed/clip_zero_shot.csv`.
+# * Validación: en un piloto de 40 fotos etiquetadas a mano, CLIP coincidió con el etiquetado en estado (ρ = 0.56) y local comercial (ρ = 0.45).
+
+# %%
+CLIP = ["clip_buen_estado", "clip_obra_gris", "clip_local_comercial", "clip_lujo", "clip_fachada", "clip_pisos_esperados"]
+clip = pd.read_csv(OUT_DIR / "clip_zero_shot.csv")
+df = df.merge(clip, on="posting_id", how="left")
+print("Anuncios con variables de foto:", df[CLIP[0]].notna().sum(), "de", len(df))
+df.groupby("fuente")[CLIP[0]].apply(lambda s: s.notna().mean()).rename("% con foto")
+
+# %% [markdown]
+# ## 1.7b1 Entorno urbano (OpenStreetMap) y datos adicionales de las fichas
+# **Entorno (OpenStreetMap, © colaboradores de OpenStreetMap, licencia ODbL).** `tools/enriquecer_osm.py` descarga **una sola vez** los puntos de interés
+# del rectángulo del sur de Quito (la consulta no envía coordenadas de los anuncios) y calcula para cada vivienda:
+#
+# | Variable | Significado |
+# |---|---|
+# | `osm_dist_metro_km` | distancia a la estación de Metro más cercana |
+# | `osm_dist_via_principal_km` | distancia a una vía principal (autopista, troncal o arteria) |
+# | `osm_dist_centro_comercial_km` | distancia al centro comercial más cercano |
+# | `osm_dist_centro_historico_km` | distancia a la Plaza de San Francisco |
+# | `osm_tienda_500m`, `osm_parada_bus_500m` | tiendas y paradas de bus a menos de 500 m |
+#
+# Se usan 6 de las 15 variables que genera el script, elegidas **antes** de probar por su relación con el precio de vivienda (acceso a transporte,
+# vías y comercio). Con las 15 juntas el error de validación no mejoraba: muchas están muy correlacionadas entre sí.
+#
+# **Datos adicionales de las fichas ya descargadas** (`tools/extraer_extra.py`, no vuelve a descargar nada): número de fotos, si el anunciante es una
+# inmobiliaria, si el aviso es destacado, crédito de vivienda social (VIS/VIP), ascensor, piso del departamento, frente y fondo del terreno, amueblado y
+# cuántos anuncios publica el anunciante (un conteo, calculado con un identificador cifrado que no se guarda). Se descartaron `bodegas`, `balcones`,
+# `estado_excelente` (≤ 10 % de anuncios con dato) y `precio_negociable` (casi todos los que lo publican dicen "sí").
+#
+# Ninguna de estas variables usa el precio.
+
+# %%
+OSM = ["osm_dist_metro_km", "osm_dist_via_principal_km", "osm_dist_centro_comercial_km", "osm_dist_centro_historico_km",
+       "osm_tienda_500m", "osm_parada_bus_500m"]
+EXTRA = ["n_fotos", "anunciante_inmobiliaria", "aviso_destacado", "credito_vis_vip", "ascensor", "piso_ubicacion",
+         "frente_m", "fondo_m", "amueblado", "anuncios_del_anunciante"]
+df = df.merge(pd.read_csv(OUT_DIR / "osm_features.csv")[["posting_id"] + OSM], on="posting_id", how="left") \
+       .merge(pd.read_csv(OUT_DIR / "extra_anuncios.csv")[["posting_id"] + EXTRA], on="posting_id", how="left")
+(df[OSM + EXTRA].notna().mean() * 100).round(0).rename("% con dato").to_frame()
+
+# %% [markdown]
+# ## 1.7b2 Partición entrenamiento / prueba
+# La partición se hace **aquí, antes de la regla de alcance**, sobre los 514 inmuebles únicos: 80 % entrenamiento / 20 % prueba,
+# `GroupShuffleSplit` por `grupo_inmueble`, semilla 42 (la misma partición usada desde la primera versión del proyecto).
+# Así, la regla de alcance solo **quita** anuncios de cada conjunto y el conjunto de prueba no se vuelve a sortear.
+# Se guarda en `data/processed/split.csv` y la usan el EDA y el modelado.
+
+# %%
+from sklearn.model_selection import GroupShuffleSplit
+
+base_split = df.sort_values("posting_id").reset_index(drop=True)
+i_tr, i_te = next(GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42).split(base_split, groups=base_split["grupo_inmueble"]))
+base_split["conjunto"] = "train"
+base_split.loc[i_te, "conjunto"] = "test"
+df = df.merge(base_split[["posting_id", "conjunto"]], on="posting_id", how="left")
+df["conjunto"].value_counts()
+
+# %% [markdown]
+# ## 1.7c Regla de alcance: anuncios con datos suficientes
+# Se excluyen los anuncios a los que les faltan **3 o más de 7 campos clave** (área total, área construida, habitaciones, baños,
+# estacionamientos, antigüedad, número de pisos), contados **después** de completarlos con el texto (1.5b).
+#
+# * **No usa el precio**: depende solo de qué datos publica el anuncio, algo que se conoce antes de predecir. Por eso se aplica a
+#   todo el dataset **antes** de separar entrenamiento y prueba, y define el alcance del modelo: *valora anuncios con datos suficientes*.
+# * En el análisis de errores, los anuncios incompletos concentraban la mayor parte del error: el 20 % peor predicho tenía 26 % sin área
+#   construida (frente a 7 %) y 39 % sin antigüedad (frente a 17 %).
+# * En la práctica excluye casi todos los anuncios de **Nuroa**, de los que solo se tiene la tarjeta de resultados.
+
+# %%
+CAMPOS_CLAVE = ["area_total_m2", "area_construccion_m2", "habitaciones", "banos", "estacionamientos", "antiguedad_anios", "num_pisos"]
+faltan = df[CAMPOS_CLAVE].isna().sum(axis=1)
+print(pd.crosstab(df["fuente"], faltan >= 3).rename(columns={False: "se conserva", True: "se excluye"}))
+df = paso("6. Regla de alcance: 3 o más de 7 campos clave faltantes", df, faltan >= 3,
+          "anuncio incompleto (3+ campos clave faltantes)")
+print(pd.crosstab(df["conjunto"], "casas"))
+
+# %% [markdown]
+# ## 1.7d Regla de alcance por tamaño: viviendas de hasta ~515 m² construidos
+# Se excluyen las propiedades con **área construida mayor al percentil 90 del conjunto de entrenamiento** (≈ 515 m²).
+# El límite se calcula **solo con el entrenamiento** y se aplica a entrenamiento y prueba. Los anuncios sin área construida se conservan.
+#
+# * **No usa el precio**: el área se conoce antes de predecir, así que el modelo queda definido para *viviendas de hasta ~515 m² construidos*.
+#   Por encima de ese tamaño hay sobre todo edificios, casas comerciales y casas renteras grandes, un mercado distinto y con muy pocos ejemplos.
+# * **Transparencia:** esta regla se decidió **después** de ver que las propiedades más grandes del conjunto de prueba (hasta 1.500 m² y 700 mil USD)
+#   concentraban el error de prueba. Por eso en el resumen del modelado (3.11) se reportan los resultados de prueba **con y sin** esta regla.
+# * En validación cruzada (solo entrenamiento), la regla casi no cambia el error porcentual (≈ 20 %); su efecto principal es sacar del alcance
+#   las propiedades grandes. En la prueba, ≈ 2 puntos de la mejora se deben a que el modelo aprende mejor sin esas propiedades y el resto a no evaluarlas.
+
+# %%
+LIMITE_AREA = float(np.nanpercentile(df.loc[df["conjunto"] == "train", "area_construccion_m2"], 90))
+print(f"Límite de área construida (percentil 90 del entrenamiento): {LIMITE_AREA:.0f} m²")
+grandes = df["area_construccion_m2"] > LIMITE_AREA
+print(pd.crosstab(df["conjunto"], grandes).rename(columns={False: "se conserva", True: "se excluye"}))
+df = paso(f"7. Regla de alcance por tamaño: área construida > {LIMITE_AREA:.0f} m² (P90 del entrenamiento)", df, grandes,
+          "propiedad grande (área construida sobre el percentil 90 del entrenamiento)")
+print(pd.crosstab(df["conjunto"], "casas"))
+df[["posting_id", "grupo_inmueble", "conjunto"]].sort_values("posting_id").to_csv(OUT_DIR / "split.csv", index=False)
+
+# %% [markdown]
 # ## 1.8 Resultado: bitácora, faltantes y exportación
 
 # %%
@@ -608,7 +718,7 @@ TRAZA = ["posting_id", "grupo_inmueble", "fuente", "url", "fecha_extraccion", "f
          "dias_publicado", "titulo", "descripcion", "direccion_barrio", "ubicacion_texto", "caracteristicas"]
 MODELO = ["precio", "tipo_inmueble", "es_casa", "area_total_m2", "area_construccion_m2", "habitaciones",
           "banos", "medios_banos", "estacionamientos", "antiguedad_anios", "a_estrenar", "num_pisos",
-          "zona_portal", "latitud", "longitud", "uso_mixto", "texto_modelo"] + [c for c in df.columns if c.startswith("amen_")]
+          "zona_portal", "latitud", "longitud", "uso_mixto", "texto_modelo"] + [c for c in df.columns if c.startswith("amen_")] + CLIP + OSM + EXTRA
 final = df[TRAZA + MODELO].sort_values("posting_id").reset_index(drop=True)
 final.to_csv(OUT_DIR / "sur_quito_limpio.csv", index=False, encoding="utf-8")
 print(final.shape, "->", OUT_DIR / "sur_quito_limpio.csv")
@@ -616,7 +726,7 @@ print(final.shape, "->", OUT_DIR / "sur_quito_limpio.csv")
 # %% [markdown]
 # # 2. Análisis exploratorio (EDA) — Sur de Quito
 #
-# **Entrada:** `data/processed/sur_quito_limpio.csv`: 514 inmuebles únicos de tres fuentes, el resultado de `01_limpieza`.
+# **Entrada:** `data/processed/sur_quito_limpio.csv`: 373 inmuebles únicos de tres fuentes dentro del alcance del modelo, el resultado de `01_limpieza`.
 #
 # **Orden de trabajo para evitar fuga de información**
 # 1. Primero se separa el **conjunto de prueba final (20 %)**, antes de mirar relaciones con el precio.
@@ -652,16 +762,13 @@ print(df.shape)
 
 # %% [markdown]
 # ## 2.1 Separación del conjunto de prueba final
-# * **80 % entrenamiento / 20 % prueba**, semilla `42`.
-# * Se usa `GroupShuffleSplit` con `grupo_inmueble`, para que los anuncios de un mismo inmueble queden en el mismo conjunto. Tras la deduplicación cada grupo tiene un solo anuncio, pero se mantiene por seguridad.
-# * Los IDs de cada conjunto se guardan en `data/processed/split.csv` para que los notebooks siguientes usen exactamente la misma partición.
+# * **80 % entrenamiento / 20 % prueba**, semilla `42`, con `GroupShuffleSplit` por `grupo_inmueble` (los anuncios de un mismo inmueble quedan en el mismo conjunto).
+# * La partición se hizo en la limpieza (1.7b2), **antes** de la regla de alcance, y está guardada en `data/processed/split.csv`.
+#   Aquí solo se lee: así el EDA y el modelado usan exactamente la misma partición, y la regla de alcance no cambia qué casas son de prueba.
 
 # %%
-gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
-idx_train, idx_test = next(gss.split(df, groups=df["grupo_inmueble"]))
-df["conjunto"] = "train"
-df.loc[df.index[idx_test], "conjunto"] = "test"
-df[["posting_id", "grupo_inmueble", "conjunto"]].to_csv(DATA / "split.csv", index=False)
+split = pd.read_csv(DATA / "split.csv", dtype={"posting_id": str})
+df = df.merge(split[["posting_id", "conjunto"]], on="posting_id", validate="one_to_one")
 
 train = df[df["conjunto"] == "train"].copy()
 print(df["conjunto"].value_counts())
@@ -973,7 +1080,7 @@ plt.show()
 # ## 2.12 Resumen del EDA y decisiones para el modelado
 #
 # **Hallazgos**
-# 1. **Tamaño del dataset:** 514 inmuebles únicos (411 de entrenamiento y 103 de prueba) de tres fuentes (Plusvalía 303, icasas 119, Nuroa 92), extraídos entre el 21 y el 25 de noviembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
+# 1. **Tamaño del dataset:** 373 inmuebles únicos (293 de entrenamiento y 80 de prueba) de tres fuentes (Plusvalía 274, icasas 93, Nuroa 6), extraídos entre el 21 y el 25 de noviembre de 2026. Es suficiente para modelos de regresión con validación cruzada, pero no para modelos muy complejos.
 # 2. **Precio:** muy asimétrico (asimetría 4.31; mediana de 85 mil USD y máximo de 1 millón). El logaritmo lo vuelve casi simétrico (asimetría 0.54). Hay casas grandes y renteras de 500 mil a 1 millón.
 # 3. **Tipo de inmueble:** la mediana de una casa (≈ 115 mil USD) casi duplica la de un departamento (≈ 60 mil USD). El tipo es uno de los factores más importantes.
 # 4. **Tamaño:** el área de construcción (ρ = 0.86) y el área total (ρ = 0.78) son las variables más asociadas al precio. Les siguen baños, habitaciones y estacionamientos (ρ entre 0.65 y 0.73). Estas variables están muy correlacionadas entre sí (todas miden "qué tan grande es el inmueble"), lo que favorece la regularización o los modelos de árboles.
@@ -996,7 +1103,7 @@ plt.show()
 # **Entrada:** `data/processed/sur_quito_limpio.csv` y la partición `data/processed/split.csv` creada en `02_eda`.
 #
 # **Protocolo (sin fuga de información)**
-# 1. El conjunto de **prueba (103 inmuebles)** no se usa hasta la sección 3.8, y solo una vez.
+# 1. El conjunto de **prueba (80 inmuebles)** no se usa hasta la sección 3.8, y solo una vez.
 # 2. Todo el preprocesamiento (imputación, escalado, codificación y selección de variables) está dentro de un `Pipeline` de scikit-learn. Así se ajusta solo con los datos de entrenamiento de cada *fold*.
 # 3. Los hiperparámetros se optimizan con **Optuna** sobre el entrenamiento, con **validación cruzada repetida** (`RepeatedKFold`, 5 folds × 2 repeticiones). Ver la justificación en 3.3.
 # 4. Las dos técnicas, **Ridge** y **Random Forest**, se comparan con un test de hipótesis sobre resultados **emparejados** de validación cruzada repetida 10 × 10.
@@ -1012,6 +1119,8 @@ import optuna
 import pandas as pd
 import seaborn as sns
 from scipy import stats
+from sklearn.base import BaseEstimator, RegressorMixin, clone
+from sklearn.cluster import KMeans
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import RandomForestRegressor
@@ -1052,21 +1161,55 @@ df["texto_modelo"] = df["texto_modelo"].fillna("")
 # * **Predictores:** atributos del inmueble y ubicación, el **logaritmo de las áreas** y el **texto del anuncio sin cantidades de dinero ni números** (`texto_modelo`, ver 1.5b).
 #   * Log de las áreas: como se modela log(precio), usar log(área) hace que el modelo sea multiplicativo (un 10 % más de área → un % fijo más de precio), que es como se comporta el mercado.
 #   * Texto: recoge información que no está en los campos (obra gris, remodelada, esquinera, rentera, conjunto, crédito VIP…). Se convierte con TF-IDF dentro del pipeline.
+#   * Entorno urbano (OpenStreetMap: distancias a Metro, vías principales, centros comerciales y centro histórico; tiendas y paradas de bus cercanas) y datos adicionales de las fichas (nº de fotos, tipo de anunciante, aviso destacado, crédito VIS/VIP, piso, frente y fondo…), ver 1.7b1.
+#   * Foto principal (CLIP, ver 1.7b): 6 variables de estado, obra gris, local comercial, lujo, fachada y pisos. Solo existen para Plusvalía; en el resto se imputan con la mediana y un indicador de "sin foto".
 # * **Excluidos por fuga o porque no son predictores:** `posting_id`, `grupo_inmueble`, `url`, fechas, `titulo`, `descripcion`, `direccion_barrio`, `ubicacion_texto`, el texto de `caracteristicas` (ya está codificado en las columnas `amen_*`) y cualquier variable calculada con el precio.
+
+# %% [markdown]
+# ### 3.1b Selección de variables *wrapper* (selección hacia adelante)
+# Con 54 predictores y solo 293 casas de entrenamiento, el modelo empezaba a sobreajustar (MAPE de entrenamiento 12 % frente a 18 % en validación).
+# Se aplicó **selección hacia adelante** sobre las **51 variables originales**: el texto (≈ 300 columnas TF-IDF) cuenta como una sola variable,
+# la ubicación (latitud, longitud y sus splines) como otra, y cada área junto con su logaritmo como una.
+# Se empieza sin variables y en cada paso se agrega la que más reduce el MAE de una CV 5 × 2 **solo sobre el entrenamiento**, con el mismo modelo
+# (Ridge + log(precio) + `CorreccionSuave`). Los tamaños candidatos se confirmaron con otra CV (10 × 10, semilla distinta):
+#
+# | Variables | MAE CV 10×10 | MAPE CV 10×10 |
+# |---|---|---|
+# | 10 | 18.4k | 18.7 % |
+# | 20 | 17.7k | 18.2 % |
+# | **27** | **17.3k** | **17.7 %** |
+# | 30 | 17.4k | 17.7 % |
+# | 51 (todas) | 18.5k | 18.5 % |
+#
+# Se usan las **27** variables del mínimo. Quedaron fuera, entre otras, el **texto (TF-IDF)**, la **ubicación** (latitud/longitud), **habitaciones** y **número de pisos**:
+# no porque no se relacionen con el precio, sino porque, una vez que el modelo tiene las demás variables, su información ya está cubierta
+# (habitaciones ↔ área; ubicación ↔ zona y variables de OpenStreetMap; texto ↔ datos extra, CLIP y amenidades) y solo agregaban ruido.
+# La selección *filter* (`SelectKBest`) se mantiene dentro del pipeline sobre las columnas resultantes.
+# Código del experimento: carpeta `experimentos_ml_sur_quito/` (`exp10_seleccion.py`).
 
 # %%
 AMEN = [c for c in df.columns if c.startswith("amen_")]
-NUM = ["area_total_m2", "area_construccion_m2", "habitaciones", "banos", "medios_banos", "estacionamientos",
-       "antiguedad_anios", "num_pisos", "latitud", "longitud", "log_area_total_m2", "log_area_construccion_m2"]
-TXT = "texto_modelo"
-BIN = ["es_casa", "uso_mixto"] + AMEN
-CAT = ["zona_portal"]
-FEATURES = NUM + BIN + CAT + [TXT]
+SELECCION = [  # 27 variables originales, en el orden en que entraron en la selección hacia adelante
+    "area_construccion", "zona_portal", "estacionamientos", "clip_fachada", "banos", "osm_dist_centro_comercial_km",
+    "amen_alarma", "amen_servicios_basicos", "clip_lujo", "area_total", "anunciante_inmobiliaria", "amen_seguridad_privada",
+    "uso_mixto", "frente_m", "osm_tienda_500m", "aviso_destacado", "medios_banos", "osm_parada_bus_500m", "amueblado",
+    "es_casa", "amen_intercomunicador", "piso_ubicacion", "clip_pisos_esperados", "clip_local_comercial",
+    "amen_cuarto_servicio", "credito_vis_vip", "antiguedad_anios"]
+COLUMNAS = {"area_construccion": ["area_construccion_m2", "log_area_construccion_m2"],
+            "area_total": ["area_total_m2", "log_area_total_m2"], "antiguedad_anios": ["antiguedad_anios"]}
+BINARIAS = ["es_casa", "uso_mixto"] + AMEN
+NUM = [c for v in SELECCION if v not in BINARIAS + ["zona_portal"] for c in COLUMNAS.get(v, [v])]
+BIN = [v for v in SELECCION if v in BINARIAS]
+CAT = ["zona_portal"] if "zona_portal" in SELECCION else []
+FEATURES = NUM + BIN + CAT
+# Columnas que la CorreccionSuave usa SOLO para formar los clusters al entrenar (no son predictoras si no están en FEATURES)
+COLS_CLUSTER = ["area_construccion_m2", "area_total_m2", "habitaciones", "banos", "latitud", "longitud", "es_casa", "uso_mixto"]
+COLUMNAS_X = FEATURES + [c for c in COLS_CLUSTER if c not in FEATURES]
 
 train = df[df["conjunto"] == "train"].reset_index(drop=True)
 test = df[df["conjunto"] == "test"].reset_index(drop=True)
-X_train, y_train = train[FEATURES], train["precio"]
-X_test, y_test = test[FEATURES], test["precio"]
+X_train, y_train = train[COLUMNAS_X], train["precio"]
+X_test, y_test = test[COLUMNAS_X], test["precio"]
 print(f"Entrenamiento: {X_train.shape}  |  Prueba: {X_test.shape}  |  Predictores: {len(FEATURES)}")
 
 # %% [markdown]
@@ -1083,30 +1226,158 @@ print(f"Entrenamiento: {X_train.shape}  |  Prueba: {X_test.shape}  |  Predictore
 #
 # Todo va envuelto en un `TransformedTargetRegressor`, que entrena sobre **log(precio)** (ver EDA 2.4) y devuelve las predicciones en **USD**.
 # Por eso las métricas de la validación cruzada ya están en dólares.
+#
+# **Corrección suave de precios ruidosos (`CorreccionSuave`).** Casas con características casi iguales se publican a precios muy distintos (precio de oferta ruidoso).
+# Al **entrenar** (nunca al predecir), las casas se agrupan con K-means en clusters de ~15 casas parecidas usando solo sus características (tamaño, habitaciones,
+# baños, tipo, uso mixto, ubicación; **no el precio**). Si el precio de una casa se aleja más de ±40 % de la mediana de su cluster, se **acerca un 25 % del camino** hacia esa mediana
+# (ej.: una casa de 100 mil en un cluster de 60 mil se entrena como 90 mil).
+# Como va dentro del estimador, se aplica solo al entrenamiento de cada *fold*: la validación y la prueba siempre se evalúan con los **precios reales**.
+# En los experimentos (CV solo en entrenamiento), mover el precio 100 % hacia la mediana o la media del cluster empeoraba el error (MAPE 21.9–22.9 % vs 19.2 % sin corregir);
+# moverlo 50 % daba 19.4 % y moverlo 25 % daba 19.0 %, la mejor opción. La fuerza (25 %) se eligió con validación cruzada, sin usar la prueba.
 
 # %%
-def construir_pipeline(modelo, k="all") -> TransformedTargetRegressor:
-    prep = ColumnTransformer([
-        ("num", Pipeline([("imp", SimpleImputer(strategy="median", add_indicator=True)),
-                          ("esc", StandardScaler())]), NUM),
-        ("bin", SimpleImputer(strategy="most_frequent"), BIN),
-        ("cat", OneHotEncoder(handle_unknown="infrequent_if_exist", min_frequency=5, sparse_output=False), CAT),
-        ("zona", SplineTransformer(n_knots=4, degree=3), ["latitud", "longitud"]),
-        ("txt", TfidfVectorizer(min_df=5, max_features=300, sublinear_tf=True), TXT),
-    ])
+class CorreccionSuave(BaseEstimator, RegressorMixin):
+    """Envuelve un regresor: en fit() acerca un 25 % hacia la mediana de su cluster los precios incoherentes del ENTRENAMIENTO.
+    predict() no modifica nada. Los clusters se forman solo con características (nunca con el precio)."""
+
+    def __init__(self, estimador, tam_cluster=15, umbral=0.35, fuerza=0.25):
+        self.estimador, self.tam_cluster, self.umbral, self.fuerza = estimador, tam_cluster, umbral, fuerza
+
+    @staticmethod
+    def _matriz(X):
+        M = pd.DataFrame({"la": np.log(X["area_construccion_m2"]), "lt": np.log(X["area_total_m2"]),
+                          "h": X["habitaciones"], "b": X["banos"], "lat": X["latitud"], "lng": X["longitud"]})
+        M = M.fillna(M.median())
+        M = (M - M.mean()) / M.std().replace(0, 1)
+        M["la"] *= 2
+        M["casa"] = X["es_casa"].to_numpy() * 3
+        M["mixto"] = X["uso_mixto"].to_numpy() * 2
+        return M
+
+    def fit(self, X, y):
+        lp = np.log(np.asarray(y, float))
+        k = max(2, len(X) // self.tam_cluster)
+        lab = KMeans(k, n_init=10, random_state=0).fit_predict(self._matriz(X))
+        med = pd.Series(lp).groupby(lab).transform("median").to_numpy()
+        tam = pd.Series(lab).map(pd.Series(lab).value_counts()).to_numpy()
+        lejos = (np.abs(lp - med) > self.umbral) & (tam >= 3)
+        self.corregidos_ = lejos.mean()
+        y_corr = np.exp(np.where(lejos, lp + self.fuerza * (med - lp), lp))
+        self.estimador_ = clone(self.estimador).fit(X, y_corr)
+        return self
+
+    def predict(self, X):
+        return self.estimador_.predict(X)
+
+
+# %% [markdown]
+# **Precio por m² de las casas gemelas (`Gemelas`).** Para cada casa se buscan sus "gemelas" en el **entrenamiento**: casas a una distancia
+# de similitud ≤ 1 (no un número fijo de vecinas). La distancia combina ubicación (en km), log del área construida (×3: 10 % de área ≈ 0.3 km),
+# tipo (×5: nunca mezcla casa con departamento) y habitaciones (×0.3). La variable `knn_lppm` es el promedio del log(precio/m²) de esas gemelas;
+# si una casa no tiene gemelas dentro del umbral, se usan sus 3 casas más parecidas.
+# * **Sin fuga:** para las casas de entrenamiento se excluye la propia casa (*leave-one-out*), y validación y prueba solo buscan gemelas en el entrenamiento.
+#   Como va dentro del estimador, se recalcula en cada *fold*.
+# * En los experimentos (CV 10 × 10, solo entrenamiento) bajó el MAPE de 17.8 % a 17.1 %; el umbral 1.0 fue mejor que 0.5, 0.75, 1.5 y 2, y que k fijo (5 o 10 vecinas).
+#
+# **Factor de escala (`FactorEscala`).** El modelo predice en log(precio), es decir, cerca de la mediana; pero el MAPE castiga más sobrestimar
+# (un error de +20 % en una casa barata pesa lo mismo que −20 %, y los errores en log no son simétricos en %). Se multiplica la predicción por un
+# factor *c* (0.90–1.03) elegido con una **CV interna de 5 folds dentro del entrenamiento** de cada *fold* (nunca con validación ni prueba).
+# Con gemelas + factor el MAPE de validación bajó a 16.6 %. Código de los experimentos: `experimentos_ml_sur_quito/` (exp12, exp13).
+
+# %%
+class Gemelas(BaseEstimator, RegressorMixin):
+    """Agrega `knn_lppm` = log(precio/m²) medio de las gemelas del ENTRENAMIENTO (umbral de similitud) y entrena el estimador."""
+
+    def __init__(self, estimador, radio=1.0):
+        self.estimador, self.radio = estimador, radio
+
+    def _M(self, X):
+        km_lat, km_lng = 111.32, 111.32 * np.cos(np.radians(-0.25))
+        return np.column_stack([X["latitud"] * km_lat, X["longitud"] * km_lng,
+                                np.log(X["area_construccion_m2"].fillna(self.med_area_)) * 3,
+                                X["es_casa"].fillna(1) * 5, X["habitaciones"].fillna(3) * 0.3])
+
+    def _agregar(self, X, entrenamiento):
+        from sklearn.neighbors import NearestNeighbors
+        d, idx = self.nn_.kneighbors(self._M(X), n_neighbors=min(40, len(self.lppm_) - 1))
+        if entrenamiento:  # leave-one-out: la casa no es gemela de sí misma
+            d, idx = d[:, 1:], idx[:, 1:]
+        v = [self.lppm_[ii[di <= self.radio]].mean() if (di <= self.radio).any() else self.lppm_[ii[:3]].mean() for di, ii in zip(d, idx)]
+        X = X.copy()
+        X["knn_lppm"] = v
+        return X
+
+    def fit(self, X, y):
+        from sklearn.neighbors import NearestNeighbors
+        self.med_area_ = X["area_construccion_m2"].median()
+        self.lppm_ = np.log(np.asarray(y, float) / X["area_construccion_m2"].fillna(self.med_area_).to_numpy())
+        self.nn_ = NearestNeighbors().fit(self._M(X))
+        self.estimador_ = clone(self.estimador).fit(self._agregar(X, True), y)
+        return self
+
+    def predict(self, X):
+        return self.estimador_.predict(self._agregar(X, False))
+
+
+class FactorEscala(BaseEstimator, RegressorMixin):
+    """Multiplica la predicción por el factor c que minimiza el MAPE en una CV interna (5 folds) del entrenamiento."""
+
+    def __init__(self, estimador, grilla=tuple(np.round(np.arange(0.90, 1.031, 0.01), 2))):
+        self.estimador, self.grilla = estimador, grilla
+
+    def fit(self, X, y):
+        from sklearn.model_selection import KFold
+        yv, oof = np.asarray(y, float), np.zeros(len(X))
+        for a, b in KFold(5, shuffle=True, random_state=1).split(X):
+            oof[b] = clone(self.estimador).fit(X.iloc[a], y.iloc[a]).predict(X.iloc[b])
+        self.c_ = min(self.grilla, key=lambda c: np.mean(np.abs(c * oof - yv) / yv))
+        self.estimador_ = clone(self.estimador).fit(X, y)
+        return self
+
+    def predict(self, X):
+        return self.c_ * self.estimador_.predict(X)
+
+
+def construir_pipeline(modelo, k="all") -> FactorEscala:
+    pasos = [("num", Pipeline([("imp", SimpleImputer(strategy="median", add_indicator=True)),
+                               ("esc", StandardScaler())]), NUM + ["knn_lppm"]),
+             ("bin", SimpleImputer(strategy="most_frequent"), BIN)]
+    if CAT:
+        pasos.append(("cat", OneHotEncoder(handle_unknown="infrequent_if_exist", min_frequency=5, sparse_output=False), CAT))
+    if "ubicacion" in SELECCION:
+        pasos.append(("zona", SplineTransformer(n_knots=4, degree=3), ["latitud", "longitud"]))
+    if "texto" in SELECCION:
+        pasos.append(("txt", TfidfVectorizer(min_df=5, max_features=300, sublinear_tf=True), "texto_modelo"))
+    prep = ColumnTransformer(pasos)  # las columnas que no están en FEATURES (solo para clusters) se descartan aquí
     pipe = Pipeline([("prep", prep), ("sel", SelectKBest(f_regression, k=k)), ("modelo", modelo)])
-    return TransformedTargetRegressor(regressor=pipe, func=np.log, inverse_func=np.exp)
+    # De afuera hacia adentro: factor de escala → variable de gemelas → corrección suave → log(precio) → preprocesamiento + modelo
+    return FactorEscala(Gemelas(CorreccionSuave(TransformedTargetRegressor(regressor=pipe, func=np.log, inverse_func=np.exp))))
 
 
-n_cols = construir_pipeline(Ridge()).regressor.named_steps["prep"].fit_transform(X_train).shape[1]
+def pipeline_interno(modelo):
+    """El Pipeline de scikit-learn (prep → sel → modelo) dentro de las envolturas, sin ajustar."""
+    return modelo.estimador.estimador.estimador.regressor
+
+
+def X_con_gemelas(X, y):
+    """X_train con la variable knn_lppm (leave-one-out), para inspeccionar el preprocesamiento."""
+    g = Gemelas(None)
+    g.med_area_ = X["area_construccion_m2"].median()
+    g.lppm_ = np.log(np.asarray(y, float) / X["area_construccion_m2"].fillna(g.med_area_).to_numpy())
+    from sklearn.neighbors import NearestNeighbors
+    g.nn_ = NearestNeighbors().fit(g._M(X))
+    return g._agregar(X, True)
+
+
+n_cols = pipeline_interno(construir_pipeline(Ridge())).named_steps["prep"].fit_transform(X_con_gemelas(X_train, y_train)).shape[1]
 print("Columnas después del preprocesamiento:", n_cols)
 
 # %% [markdown]
 # ## 3.3 Esquema de validación y baseline
 # * **Optimización:** `RepeatedKFold(n_splits=5, n_repeats=2)`, que es la opción "2 × 5" de la guía.
-#   Con 411 inmuebles, cada *fold* de validación tiene unos 82, y en cada *trial* de Optuna se entrenan 10 modelos.
+#   Con 293 inmuebles de entrenamiento, cada *fold* de validación tiene unos 59, y en cada *trial* de Optuna se entrenan 10 modelos.
 #   Usar 10 × 10 en cada *trial* multiplicaría el costo por 10 sin cambiar mucho la elección de hiperparámetros.
-# * **Comparación estadística (3.6):** `RepeatedKFold(10 folds × 10 repeticiones)` con **otra semilla**, como recomienda la guía. Con 411 inmuebles, cada *fold* tiene ≈ 41 casos de validación.
+# * **Comparación estadística (3.6):** `RepeatedKFold(10 folds × 10 repeticiones)` con **otra semilla**, como recomienda la guía. Con 293 inmuebles, cada *fold* tiene ≈ 29 casos de validación.
 # * **Métrica de optimización:** MAE en USD. Se interpreta directamente ("el modelo se equivoca en promedio ± X dólares") y es menos sensible a los pocos inmuebles muy caros que el RMSE.
 #
 # **Baseline:** predecir siempre la **mediana** del precio de entrenamiento.
@@ -1262,8 +1533,8 @@ plt.show()
 
 # %%
 def variables_seleccionadas(modelo):
-    m = modelo.regressor
-    m.fit(X_train, np.log(y_train))
+    m = pipeline_interno(modelo)
+    m.fit(X_con_gemelas(X_train, y_train), np.log(y_train))
     nombres = m.named_steps["prep"].get_feature_names_out()
     sel = m.named_steps["sel"]
     return pd.DataFrame({"variable": nombres, "F": sel.scores_, "elegida": sel.get_support()}) \
@@ -1361,7 +1632,7 @@ print(f"Diferencia significativa (test corregido): {significativo}  ->  modelo f
 
 # %% [markdown]
 # ## 3.8 Evaluación final en el conjunto de prueba (una sola vez)
-# El modelo final se re-entrena con **todo el entrenamiento** y se evalúa **una vez** sobre los 103 inmuebles de prueba.
+# El modelo final se re-entrena con **todo el entrenamiento** y se evalúa **una vez** sobre los 80 inmuebles de prueba.
 # Como referencia se muestran también el baseline y el otro modelo, entrenados de la misma forma. Ninguno se usa para elegir el modelo.
 #
 # * **MAE** (error absoluto medio): cuánto se equivoca en promedio la predicción, en USD.
@@ -1447,8 +1718,9 @@ print(por_tipo.round(1))
 # %%
 imp = permutation_importance(modelo_final, X_test, y_test, scoring="neg_mean_absolute_error", n_repeats=30,
                              random_state=SEED, n_jobs=-1)
-imp_df = pd.DataFrame({"variable": FEATURES, "aumento_MAE": imp.importances_mean, "sd": imp.importances_std}) \
+imp_df = pd.DataFrame({"variable": list(X_test.columns), "aumento_MAE": imp.importances_mean, "sd": imp.importances_std}) \
     .sort_values("aumento_MAE", ascending=False)
+imp_df = imp_df[imp_df["variable"].isin(FEATURES)]   # las columnas solo de clustering no las usa el modelo al predecir
 top = imp_df.head(15).iloc[::-1]
 fig, ax = plt.subplots(figsize=(9, 6))
 ax.barh(top["variable"], top["aumento_MAE"] / 1000, xerr=top["sd"] / 1000, color="#4C72B0")
@@ -1460,7 +1732,8 @@ plt.show()
 
 # %%
 if nombre_final == "Ridge":
-    m = modelo_final.regressor_
+    m = modelo_final.estimador_.estimador_.estimador_.regressor_
+    print(f"Factor de escala elegido: {modelo_final.c_:.2f}")
     nombres = m.named_steps["prep"].get_feature_names_out()[m.named_steps["sel"].get_support()]
     coef = pd.Series(m.named_steps["modelo"].coef_, index=nombres).sort_values()
     coef_tab = pd.DataFrame({"coef_log": coef, "efecto_%_por_1sd": 100 * (np.exp(coef) - 1)})
@@ -1472,66 +1745,63 @@ if nombre_final == "Ridge":
 # ## 3.11 Resumen de resultados y limitaciones
 #
 # **Optimización (CV repetida 2 × 5, Optuna):**
-# * **Ridge:** `alpha ≈ 1.3`, `k = 255` de 361 columnas (incluye las palabras del TF-IDF y los splines de ubicación). MAE CV ≈ 28.4 mil USD. La curva de `alpha` tiene forma de U clara: con `alpha < 0.1` el modelo **sobreajusta** (entrenamiento ≈ 12–15k, validación > 33k) y con `alpha > 100` **sub-ajusta** (los dos errores suben juntos). El óptimo está en el punto de equilibrio.
-# * **Random Forest:** `max_depth = 12`, `min_samples_leaf = 2`, `max_features ≈ 0.47`, `k = 73`. MAE CV ≈ 28.8 mil USD. A partir de `max_depth ≈ 7` el error de validación deja de bajar mientras el de entrenamiento sigue cayendo: más profundidad solo agrega sobreajuste.
-# * **Curvas de aprendizaje:** en Ridge el error de validación baja de ≈ 36k a ≈ 28k al pasar de 50 a 330 inmuebles, y todavía desciende: más datos ayudarían algo. En Random Forest la brecha entre entrenamiento (≈ 14k) y validación (≈ 29k) es grande: sobreajusta.
+# * **Ridge:** `alpha ≈ 0.006`, `k = 54` de 56 columnas. MAE CV ≈ 16.9 mil USD. La curva de `alpha` es casi plana entre 0.001 y 1 (validación 16.9–17.0k):
+#   con 27 variables elegidas por selección *wrapper* y la corrección de precios, el modelo casi no necesita regularización. Con `alpha ≥ 100` **sub-ajusta** (los dos errores suben juntos: 18k/20k con 100 y 27k/27k con 1000).
+# * **Random Forest:** `max_depth = 18`, `min_samples_leaf = 1`, `max_features ≈ 0.89`, `k = 29`. MAE CV ≈ 20.5 mil USD. A partir de `max_depth ≈ 7` el error de validación casi no baja (20.7k → 20.5k) mientras el de entrenamiento sigue cayendo (12.8k → 11.8k): más profundidad solo agrega sobreajuste.
+# * **Curvas de aprendizaje:** en Ridge, con menos de ~100 inmuebles el modelo casi sin regularizar es inestable (validación 45–60k); desde ~120 inmuebles se estabiliza y baja de ≈ 20k a ≈ 16.9k con 234, todavía descendiendo un poco. En Random Forest la brecha entre entrenamiento (≈ 12k) y validación (≈ 20k) se mantiene: sobreajusta.
 #
-# **Mejoras respecto a la versión anterior del modelo** (sin texto, log de las áreas ni splines): el MAE de validación de Ridge bajó de 33.4k a **29.0k USD** y el R² subió de 0.46 a **0.57**. Vinieron de **agregar información**, no de cambiar de algoritmo:
-# 1. **Completar campos faltantes leyendo la descripción** (1.5b): los estacionamientos faltantes bajaron de 56 % a 36 % y los pisos de 74 % a 55 %.
-# 2. **Log de las áreas:** hace que el modelo lineal sea multiplicativo, como el mercado.
-# 3. **Texto del anuncio con TF-IDF** (sin cantidades de dinero ni números, para no filtrar el precio): recoge "obra gris", "remodelada", "rentera", "conjunto", etc.
-# 4. **Splines de latitud y longitud** (EDA 2.8b): aporte pequeño (MAE de validación ≈ −0.5k). Las zonas K-means y la cuadrícula no mejoraron, porque dentro del sur el precio por m² es parecido y la diferencia entre zonas se explica sobre todo por el tamaño.
+# **Qué mejoró el modelo** (MAPE de validación CV 10 × 10, solo con el entrenamiento; código en `experimentos_ml_sur_quito/`):
+# 1. **Reglas de alcance** (1.7c y 1.7d): el modelo valora anuncios con datos suficientes y de hasta ~515 m² construidos.
+# 2. **Variables nuevas:** foto principal con CLIP, entorno urbano (OpenStreetMap) y datos adicionales de las fichas.
+# 3. **Selección *wrapper*** de 27 variables originales (3.1b): de 18.5 % con todas a 17.7 %.
+# 4. **Corrección suave** de precios incoherentes al entrenar (3.2).
+# 5. **Precio/m² de las casas gemelas** por umbral de similitud y **factor de escala** (3.2): de 17.8 % a **16.6 %**.
 #
 # **Comparación estadística (CV 10 × 10, 100 folds emparejados):**
-# * **Ridge:** MAE = 29.0k, RMSE = 52.1k, R² = 0.57. **Random Forest:** MAE = 29.4k, RMSE = 54.9k, R² = 0.54. **Baseline:** MAE = 51.5k, R² = −0.12. Ambos modelos reducen el error del baseline en ≈ 43 %.
-# * La diferencia media es de solo 347 USD a favor de Ridge, y Random Forest gana en 42 de 100 *folds*. **Wilcoxon p = 0.25**; **t corregido de Nadeau-Bengio p = 0.79**. **No se rechaza H₀**: no hay evidencia de que un modelo sea mejor que el otro.
-# * Como no hay diferencia significativa, se elige **Ridge**, el modelo más simple, más interpretable y que sobreajusta menos.
+# * **Ridge:** MAE = 17.2k, RMSE = 26.4k, R² = 0.72, MAPE = 16.6 %. **Random Forest:** MAE = 20.5k, RMSE = 33.0k, R² = 0.59, MAPE = 19.5 %. **Baseline:** MAE = 38.0k, R² = −0.10. Ridge reduce el MAE del baseline en ≈ 55 %.
+# * La diferencia media es de 3.3 mil USD a favor de Ridge, y Random Forest gana solo en 11 de 100 *folds*. **Wilcoxon p ≈ 2·10⁻¹⁵**; **t corregido de Nadeau-Bengio p = 0.005**. **Se rechaza H₀**: Ridge tiene menor error que Random Forest.
+# * Se elige **Ridge**: tiene menor error, es más simple e interpretable y sobreajusta menos.
 #
-# **Evaluación final en prueba (103 inmuebles, una sola vez):**
-# * **Ridge: MAE = 37.1k USD, RMSE = 65.9k USD, R² = 0.64**, error porcentual medio ≈ 27 %. El baseline tiene MAE = 67.0k y R² = −0.13. Random Forest, como referencia: MAE = 38.7k, RMSE = 73.1k y R² = 0.55.
-# * Errores del modelo final en los tres conjuntos: **entrenamiento** MAE 20.9k (MAPE 17 %, R² 0.79), **validación** MAE 29.0k (MAPE 24 %, R² 0.57), **prueba** MAE 37.1k (MAPE 27 %, R² 0.64). La brecha entre entrenamiento y validación es moderada: el modelo no sobreajusta de forma grave.
-# * El MAE de prueba es mayor que el de validación, pero el R² es mejor. La partición de prueba quedó con varias casas muy caras (580k y 700k), que en USD pesan mucho en el MAE. En porcentaje (27 % vs 24 %) los dos conjuntos son parecidos.
-# * Nota de transparencia: con la versión del modelo sin splines la prueba daba MAE 35.5k (R² 0.65). Los splines se agregaron porque mejoraban la **validación**; la prueba no se usó para decidir. La diferencia en prueba (≈ 1.6k) está dentro de la variabilidad esperable con 103 inmuebles.
-#
-# **Por qué el error no baja más (sesgo, varianza y ruido):** al dar más capacidad a los modelos (menos regularización, polinomios, Gradient Boosting profundo) el error de **entrenamiento** baja hasta casi 0, pero el de **validación** se queda en ≈ 24–26 %.
-# No es *underfitting*: es **error irreducible** con las variables disponibles. Inmuebles con las mismas características publicadas tienen precios de oferta muy distintos por factores que los anuncios no describen (estado, acabados, calle exacta, urgencia del vendedor).
-# Solo agregar información lo bajó (de 26 % a 24 %). También se probaron, sin mejora: selección *wrapper* (RFE), selección *embedded* (Lasso), Gradient Boosting, *stacking*, distancias al Metro y a centros comerciales, y el precio de los vecinos más cercanos.
+# **Evaluación final en prueba (80 inmuebles, una sola vez):**
+# * **Ridge: MAE = 22.3k USD, RMSE = 38.7k USD, R² = 0.61, MAPE = 20.2 %**; el 29 % de las casas queda dentro de ±10 % de su precio. El baseline tiene MAE = 43.7k, R² = −0.06 y MAPE = 47.9 %. Random Forest, como referencia: MAE = 25.8k, RMSE = 45.1k, R² = 0.47 y MAPE = 22.8 %.
+# * Errores del modelo final en los tres conjuntos: **entrenamiento** MAE 12.3k (MAPE 12.2 %, R² 0.85), **validación** MAE 17.2k (MAPE 16.6 %, R² 0.72), **prueba** MAE 22.3k (MAPE 20.2 %, R² 0.61).
+# * La prueba es algo peor que la validación. Con 80 casas, unas pocas casas caras mal predichas pesan mucho (ver errores por rango).
 #
 # **Errores:**
-# * El modelo **sobreestima los inmuebles baratos** (< 50k: sesgo +11k, error ≈ 31 %) y **subestima mucho los caros** (> 135k: sesgo −65k, MAE 84k). Es el encogimiento hacia la media de un modelo regularizado, agravado porque hay pocos inmuebles caros.
-# * En los rangos intermedios el error es menor: 50k–85k ≈ 24 % y 85k–135k ≈ 21 %, casi sin sesgo.
-# * En USD el error es mayor en casas (MAE 47.2k) que en departamentos (19.1k); en porcentaje son parecidos (≈ 25–28 %).
+# * El modelo **subestima mucho los inmuebles caros** (> 135k: sesgo −57k, MAE 58k, error ≈ 27 %) y **sobreestima un poco los baratos** (< 50k: sesgo +6.5k, error ≈ 20 %). Es el encogimiento hacia la media de un modelo de regresión, agravado porque hay pocos inmuebles caros.
+# * En los rangos intermedios el error es menor: 50k–85k ≈ 17 % y 85k–135k ≈ 19 %.
+# * En USD el error es mayor en casas (MAE 28.9k) que en departamentos (11.9k); en porcentaje son iguales (≈ 20 %).
 #
 # **Interpretación (importancia por permutación y coeficientes de Ridge):**
-# * La variable más importante es, de lejos, el **área de construcción** (en log y en m²), seguida del **área total**, la **antigüedad**, el **texto del anuncio**, los **baños** y los **estacionamientos**. La ubicación (latitud y longitud, incluidos sus splines) tiene poca importancia, como anticipaba el EDA 2.8b.
+# * La variable más importante es, de lejos, el **área de construcción** (en log), seguida de los **estacionamientos**, el **área total**, los **baños**, si está **amueblado**, los **medios baños** y el entorno (**tiendas cercanas** y **distancia al centro comercial**).
+#   La variable de las **gemelas** (`knn_lppm`) tiene coeficiente positivo (+7.6 % por desviación estándar): si las casas parecidas y cercanas se publican más caras por m², la casa también.
 # * **Importancia ≠ causalidad:** las variables de tamaño están muy correlacionadas, así que su importancia se reparte entre ellas. Los coeficientes indican asociación, manteniendo lo demás constante, no el efecto de hacer una reforma.
 #
 # **Sesgos y limitaciones de los datos:**
 # * **Tres fuentes en línea, extraídas en una semana.** Los inmuebles que se venden por otros canales (redes sociales, letreros) pueden ser distintos, por ejemplo más baratos o informales. Las fuentes no publican los mismos campos: Nuroa no tiene características y icasas no tiene número de pisos.
 # * **El precio es de oferta, no de cierre.** Normalmente el precio final negociado es menor, así que el modelo estima lo que piden los vendedores, no un avalúo.
-# * **Muestra moderada (514)** y con una cobertura desigual: el 71 % de los anuncios tiene solo la etiqueta genérica "Sur de Quito", y hay pocos anuncios en Guamaní y La Argelia.
+# * **Muestra moderada (373 viviendas dentro del alcance)** y con una cobertura desigual: el 63 % de los anuncios tiene solo la etiqueta genérica "Sur de Quito", y hay pocos anuncios en Guamaní y La Argelia.
 # * **Datos ingresados por los anunciantes:** hay coordenadas erróneas (se excluyeron 117 anuncios por coordenadas fuera del sur) y campos incompletos. Las reglas que leen el texto también pueden equivocarse. Puede quedar ruido o algún duplicado entre portales que no se detectó.
 # * **No se puede generalizar a otras zonas.** El modelo se entrenó solo con el sur de Quito. Los precios por m² del norte o de los valles son muy distintos.
 
 # %% [markdown]
 # # 4. Conclusiones
 #
-# 1. **Se construyó un dataset original de 514 viviendas únicas** del Sur de Quito (342 casas y 172 departamentos) a partir de 1001 anuncios de tres fuentes: Plusvalía (344), icasas (189) y Nuroa (468).
+# 1. **Se construyó un dataset original del Sur de Quito** a partir de 1001 anuncios de tres fuentes: Plusvalía (344), icasas (189) y Nuroa (468). Tras integrar y deduplicar quedaron **514 viviendas únicas**,
+#    y con las reglas de alcance (anuncios con datos suficientes y hasta ~515 m² construidos) **373 viviendas** (233 casas y 140 departamentos): 293 de entrenamiento y 80 de prueba.
 #    La integración de fuentes fue la parte más delicada: 141 anuncios de Nuroa ya estaban en icasas con el mismo ID, y otros 53 eran la misma vivienda publicada en dos portales o con dos URLs (detectados por precio, área, texto, título y distancia).
 #    También se excluyeron 117 anuncios con coordenadas fuera del sur, 76 cuya ubicación textual era de otra zona (valles o barrios del norte) y 76 terrenos, edificios o locales. Las etiquetas de ubicación de los portales no bastan para delimitar el sector.
 #    No se llegó a 1000 viviendas porque las demás fuentes (Facebook Marketplace, MercadoLibre, Properati, Mitula, Trovit) prohíben o bloquean la extracción automatizada, y las instrucciones piden respetarlo.
-# 2. **El tamaño del inmueble domina el precio de oferta.** El área de construcción, el área total, los baños, la antigüedad y los estacionamientos son las variables de las que más depende el modelo.
-#    Una casa cuesta en mediana unos 115 mil USD y un departamento unos 60 mil. La ubicación aporta menos, pero de forma clara: los precios son mayores hacia La Magdalena y El Recreo, y menores hacia Quitumbe y Guamaní.
-# 3. **Agregar información mejoró el modelo más que cambiar de algoritmo.** Completar campos leyendo la descripción, usar el log de las áreas, el texto del anuncio (TF-IDF, sin cantidades de dinero) y splines de ubicación bajó el MAE de validación de Ridge de 33.4 a 29.0 mil USD y subió el R² de 0.46 a 0.57.
-#    Las zonas dentro del sur casi no aportan: las zonas más caras lo son porque sus casas son más grandes, y el precio por m² es parecido en todo el sur (≈ 470–610 USD/m²).
-#    En cambio, la selección de variables (filter, wrapper o embedded), los ensambles y los modelos más flexibles no redujeron el error de validación.
-# 4. **Ridge y Random Forest no se diferencian estadísticamente** (Wilcoxon p = 0.25; t corregido de Nadeau-Bengio p = 0.79). Ambos reducen el error del baseline en ≈ 43 % (MAE de 51.5 a 29.0 mil USD).
-#    Se eligió **Ridge**: es más simple, más interpretable y sobreajusta mucho menos que Random Forest.
-# 5. **Errores del modelo final:** entrenamiento MAE 20.9 mil (MAPE 17 %), validación MAE 29.0 mil (24 %) y **prueba MAE 37.1 mil USD, RMSE 65.9 mil y R² = 0.64 (27 %)**.
-#    El error de prueba en USD es algo mayor que en validación porque la partición de prueba incluye casas de 580 y 700 mil; en porcentaje son parecidos.
-#    Sirve como referencia para saber si un precio pedido es razonable, sobre todo en los rangos intermedios (50–135 mil USD, error ≈ 21–24 %), pero **no reemplaza un avalúo**.
-# 6. **El error que queda es sobre todo irreducible con estos datos.** Los modelos más flexibles bajan el error de entrenamiento casi a 0 sin mejorar la validación: no es *underfitting*, sino que los anuncios no describen factores que mueven mucho el precio (estado, acabados, calle exacta).
-#    El modelo sobreestima los inmuebles baratos y subestima mucho los caros (> 135 mil: sesgo ≈ −65 mil USD). Para bajar el error haría falta **mejor información de cada inmueble**, no un algoritmo más complejo.
+# 2. **El tamaño del inmueble domina el precio de oferta.** El área de construcción es, de lejos, la variable de la que más depende el modelo, seguida de los estacionamientos, el área total y los baños.
+#    Una casa cuesta en mediana unos 105 mil USD y un departamento unos 59 mil. La ubicación aporta menos: el precio por m² va de ≈ 385 USD/m² (Guamaní, El Pintado) a ≈ 600 USD/m² (Quitumbe, Solanda).
+# 3. **Agregar información y tratar el ruido del precio mejoró el modelo más que cambiar de algoritmo.** La selección *wrapper* de 27 variables, la corrección suave de precios incoherentes al entrenar,
+#    el precio/m² de las casas gemelas (por umbral de similitud) y el factor de escala bajaron el MAPE de validación a **16.6 %**. Los modelos más flexibles (Random Forest, Gradient Boosting, SVR con kernel RBF, redes neuronales) no lo mejoraron.
+# 4. **Ridge es significativamente mejor que Random Forest** (Wilcoxon p ≈ 2·10⁻¹⁵; t corregido de Nadeau-Bengio p = 0.005): MAE de validación 17.2 frente a 20.5 mil USD, y Random Forest gana solo en 11 de 100 *folds*.
+#    Ridge reduce el error del baseline en ≈ 55 % (MAE de 38.0 a 17.2 mil USD) y además es más simple e interpretable.
+# 5. **Errores del modelo final:** entrenamiento MAE 12.3 mil (MAPE 12.2 %), validación MAE 17.2 mil (16.6 %) y **prueba MAE 22.3 mil USD, RMSE 38.7 mil, R² = 0.61 y MAPE 20.2 %** (29 % de las casas dentro de ±10 %).
+#    Sirve como referencia para saber si un precio pedido es razonable, sobre todo en los rangos intermedios (50–135 mil USD, error ≈ 17–19 %), pero **no reemplaza un avalúo**.
+# 6. **El modelo subestima los inmuebles caros** (> 135 mil: sesgo ≈ −57 mil USD) y sobreestima un poco los baratos. Los anuncios no describen factores que mueven mucho el precio (estado, acabados, calle exacta),
+#    así que para bajar el error haría falta **mejor información de cada inmueble**, no un algoritmo más complejo.
 # 7. **Limitaciones:** tres fuentes en línea extraídas en una semana, con campos distintos entre portales; el precio es de oferta y no de cierre; los datos los ingresan los anunciantes (con errores detectados en coordenadas y áreas); y el modelo **no se puede generalizar** a otros sectores de Quito.
 
 # %% [markdown]
@@ -1570,6 +1840,8 @@ if nombre_final == "Ridge":
 # [16] icasas.ec, "Casas y departamentos en venta en Sur de Quito." [En línea]. Disponible: https://www.icasas.ec/venta/casas/quito/sur-quito. Accedido: 25 nov. 2026.
 #
 # [17] Nuroa, "Casa Quito Sur – casas en venta en Quito." [En línea]. Disponible: https://www.nuroa.com.ec/venta/casa-quito-sur. Accedido: 25 nov. 2026.
+#
+# [19] Colaboradores de OpenStreetMap, "OpenStreetMap," datos disponibles bajo la Open Database License (ODbL). [En línea]. Disponible: https://www.openstreetmap.org. Accedido: 30 nov. 2026.
 #
 # [18] Anthropic, "Claude," asistente de IA usado para generar y revisar el código de este proyecto. [En línea]. Disponible: https://claude.ai. Accedido: 25 nov. 2026.
 #

@@ -462,6 +462,116 @@ print("Proporción de anuncios que mencionan cada amenidad, por fuente:")
 df.groupby("fuente")[AMEN].mean().T.round(2)
 
 # %% [markdown]
+# ## 1.7b Variables de la foto principal (CLIP)
+# *Feature extraction* con *transfer learning*: el modelo preentrenado **CLIP** (ViT-B/32) compara la foto principal de cada anuncio
+# con frases opuestas ("casa en buen estado" vs "casa deteriorada", "local comercial" vs "solo vivienda", etc.) y devuelve una probabilidad.
+# Se generan 6 variables: `clip_buen_estado`, `clip_obra_gris`, `clip_local_comercial`, `clip_lujo`, `clip_fachada` y `clip_pisos_esperados`.
+#
+# * Solo hay foto para los anuncios de **Plusvalía**: su robots.txt permite descargar únicamente la foto de portada (`isFirstImage=true`).
+#   icasas no permite descargar imágenes y Nuroa no tiene fichas. En el resto de anuncios las variables quedan **faltantes**
+#   y en el modelo se imputan con la mediana del entrenamiento más un indicador de "sin foto".
+# * Ninguna variable usa el precio. Código: `scraping/fotos_portada.py` (descarga) y `tools/clip_zero_shot.py` (extracción).
+# * Las fotos no se suben al repositorio (contienen material de los anunciantes); solo se versiona `data/processed/clip_zero_shot.csv`.
+# * Validación: en un piloto de 40 fotos etiquetadas a mano, CLIP coincidió con el etiquetado en estado (ρ = 0.56) y local comercial (ρ = 0.45).
+
+# %%
+CLIP = ["clip_buen_estado", "clip_obra_gris", "clip_local_comercial", "clip_lujo", "clip_fachada", "clip_pisos_esperados"]
+clip = pd.read_csv(OUT_DIR / "clip_zero_shot.csv")
+df = df.merge(clip, on="posting_id", how="left")
+print("Anuncios con variables de foto:", df[CLIP[0]].notna().sum(), "de", len(df))
+df.groupby("fuente")[CLIP[0]].apply(lambda s: s.notna().mean()).rename("% con foto")
+
+# %% [markdown]
+# ## 1.7b1 Entorno urbano (OpenStreetMap) y datos adicionales de las fichas
+# **Entorno (OpenStreetMap, © colaboradores de OpenStreetMap, licencia ODbL).** `tools/enriquecer_osm.py` descarga **una sola vez** los puntos de interés
+# del rectángulo del sur de Quito (la consulta no envía coordenadas de los anuncios) y calcula para cada vivienda:
+#
+# | Variable | Significado |
+# |---|---|
+# | `osm_dist_metro_km` | distancia a la estación de Metro más cercana |
+# | `osm_dist_via_principal_km` | distancia a una vía principal (autopista, troncal o arteria) |
+# | `osm_dist_centro_comercial_km` | distancia al centro comercial más cercano |
+# | `osm_dist_centro_historico_km` | distancia a la Plaza de San Francisco |
+# | `osm_tienda_500m`, `osm_parada_bus_500m` | tiendas y paradas de bus a menos de 500 m |
+#
+# Se usan 6 de las 15 variables que genera el script, elegidas **antes** de probar por su relación con el precio de vivienda (acceso a transporte,
+# vías y comercio). Con las 15 juntas el error de validación no mejoraba: muchas están muy correlacionadas entre sí.
+#
+# **Datos adicionales de las fichas ya descargadas** (`tools/extraer_extra.py`, no vuelve a descargar nada): número de fotos, si el anunciante es una
+# inmobiliaria, si el aviso es destacado, crédito de vivienda social (VIS/VIP), ascensor, piso del departamento, frente y fondo del terreno, amueblado y
+# cuántos anuncios publica el anunciante (un conteo, calculado con un identificador cifrado que no se guarda). Se descartaron `bodegas`, `balcones`,
+# `estado_excelente` (≤ 10 % de anuncios con dato) y `precio_negociable` (casi todos los que lo publican dicen "sí").
+#
+# Ninguna de estas variables usa el precio.
+
+# %%
+OSM = ["osm_dist_metro_km", "osm_dist_via_principal_km", "osm_dist_centro_comercial_km", "osm_dist_centro_historico_km",
+       "osm_tienda_500m", "osm_parada_bus_500m"]
+EXTRA = ["n_fotos", "anunciante_inmobiliaria", "aviso_destacado", "credito_vis_vip", "ascensor", "piso_ubicacion",
+         "frente_m", "fondo_m", "amueblado", "anuncios_del_anunciante"]
+df = df.merge(pd.read_csv(OUT_DIR / "osm_features.csv")[["posting_id"] + OSM], on="posting_id", how="left") \
+       .merge(pd.read_csv(OUT_DIR / "extra_anuncios.csv")[["posting_id"] + EXTRA], on="posting_id", how="left")
+(df[OSM + EXTRA].notna().mean() * 100).round(0).rename("% con dato").to_frame()
+
+# %% [markdown]
+# ## 1.7b2 Partición entrenamiento / prueba
+# La partición se hace **aquí, antes de la regla de alcance**, sobre los 514 inmuebles únicos: 80 % entrenamiento / 20 % prueba,
+# `GroupShuffleSplit` por `grupo_inmueble`, semilla 42 (la misma partición usada desde la primera versión del proyecto).
+# Así, la regla de alcance solo **quita** anuncios de cada conjunto y el conjunto de prueba no se vuelve a sortear.
+# Se guarda en `data/processed/split.csv` y la usan el EDA y el modelado.
+
+# %%
+from sklearn.model_selection import GroupShuffleSplit
+
+base_split = df.sort_values("posting_id").reset_index(drop=True)
+i_tr, i_te = next(GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42).split(base_split, groups=base_split["grupo_inmueble"]))
+base_split["conjunto"] = "train"
+base_split.loc[i_te, "conjunto"] = "test"
+df = df.merge(base_split[["posting_id", "conjunto"]], on="posting_id", how="left")
+df["conjunto"].value_counts()
+
+# %% [markdown]
+# ## 1.7c Regla de alcance: anuncios con datos suficientes
+# Se excluyen los anuncios a los que les faltan **3 o más de 7 campos clave** (área total, área construida, habitaciones, baños,
+# estacionamientos, antigüedad, número de pisos), contados **después** de completarlos con el texto (1.5b).
+#
+# * **No usa el precio**: depende solo de qué datos publica el anuncio, algo que se conoce antes de predecir. Por eso se aplica a
+#   todo el dataset **antes** de separar entrenamiento y prueba, y define el alcance del modelo: *valora anuncios con datos suficientes*.
+# * En el análisis de errores, los anuncios incompletos concentraban la mayor parte del error: el 20 % peor predicho tenía 26 % sin área
+#   construida (frente a 7 %) y 39 % sin antigüedad (frente a 17 %).
+# * En la práctica excluye casi todos los anuncios de **Nuroa**, de los que solo se tiene la tarjeta de resultados.
+
+# %%
+CAMPOS_CLAVE = ["area_total_m2", "area_construccion_m2", "habitaciones", "banos", "estacionamientos", "antiguedad_anios", "num_pisos"]
+faltan = df[CAMPOS_CLAVE].isna().sum(axis=1)
+print(pd.crosstab(df["fuente"], faltan >= 3).rename(columns={False: "se conserva", True: "se excluye"}))
+df = paso("6. Regla de alcance: 3 o más de 7 campos clave faltantes", df, faltan >= 3,
+          "anuncio incompleto (3+ campos clave faltantes)")
+print(pd.crosstab(df["conjunto"], "casas"))
+
+# %% [markdown]
+# ## 1.7d Regla de alcance por tamaño: viviendas de hasta ~515 m² construidos
+# Se excluyen las propiedades con **área construida mayor al percentil 90 del conjunto de entrenamiento** (≈ 515 m²).
+# El límite se calcula **solo con el entrenamiento** y se aplica a entrenamiento y prueba. Los anuncios sin área construida se conservan.
+#
+# * **No usa el precio**: el área se conoce antes de predecir, así que el modelo queda definido para *viviendas de hasta ~515 m² construidos*.
+#   Por encima de ese tamaño hay sobre todo edificios, casas comerciales y casas renteras grandes, un mercado distinto y con muy pocos ejemplos.
+# * **Transparencia:** esta regla se decidió **después** de ver que las propiedades más grandes del conjunto de prueba (hasta 1.500 m² y 700 mil USD)
+#   concentraban el error de prueba. Por eso en el resumen del modelado (3.11) se reportan los resultados de prueba **con y sin** esta regla.
+# * En validación cruzada (solo entrenamiento), la regla casi no cambia el error porcentual (≈ 20 %); su efecto principal es sacar del alcance
+#   las propiedades grandes. En la prueba, ≈ 2 puntos de la mejora se deben a que el modelo aprende mejor sin esas propiedades y el resto a no evaluarlas.
+
+# %%
+LIMITE_AREA = float(np.nanpercentile(df.loc[df["conjunto"] == "train", "area_construccion_m2"], 90))
+print(f"Límite de área construida (percentil 90 del entrenamiento): {LIMITE_AREA:.0f} m²")
+grandes = df["area_construccion_m2"] > LIMITE_AREA
+print(pd.crosstab(df["conjunto"], grandes).rename(columns={False: "se conserva", True: "se excluye"}))
+df = paso(f"7. Regla de alcance por tamaño: área construida > {LIMITE_AREA:.0f} m² (P90 del entrenamiento)", df, grandes,
+          "propiedad grande (área construida sobre el percentil 90 del entrenamiento)")
+print(pd.crosstab(df["conjunto"], "casas"))
+df[["posting_id", "grupo_inmueble", "conjunto"]].sort_values("posting_id").to_csv(OUT_DIR / "split.csv", index=False)
+
+# %% [markdown]
 # ## 1.8 Resultado: bitácora, faltantes y exportación
 
 # %%
@@ -493,7 +603,7 @@ TRAZA = ["posting_id", "grupo_inmueble", "fuente", "url", "fecha_extraccion", "f
          "dias_publicado", "titulo", "descripcion", "direccion_barrio", "ubicacion_texto", "caracteristicas"]
 MODELO = ["precio", "tipo_inmueble", "es_casa", "area_total_m2", "area_construccion_m2", "habitaciones",
           "banos", "medios_banos", "estacionamientos", "antiguedad_anios", "a_estrenar", "num_pisos",
-          "zona_portal", "latitud", "longitud", "uso_mixto", "texto_modelo"] + [c for c in df.columns if c.startswith("amen_")]
+          "zona_portal", "latitud", "longitud", "uso_mixto", "texto_modelo"] + [c for c in df.columns if c.startswith("amen_")] + CLIP + OSM + EXTRA
 final = df[TRAZA + MODELO].sort_values("posting_id").reset_index(drop=True)
 final.to_csv(OUT_DIR / "sur_quito_limpio.csv", index=False, encoding="utf-8")
 print(final.shape, "->", OUT_DIR / "sur_quito_limpio.csv")

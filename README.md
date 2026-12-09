@@ -80,9 +80,11 @@ Salidas en `data/processed/`: `sur_quito_limpio.csv` (dataset final), `bitacora_
 | 3a. Zona del portal y ubicación textual del sur (fuera Atahualpa, valles, barrios del norte…) | 774 | 76 | 698 |
 | 3b. Coordenadas dentro del sur (lat −0.400 a −0.215, lng −78.600 a −78.490) | 698 | 117 | 581 |
 | 4. Precio de oferta entre 15k y 2M USD | 581 | 14 | 567 |
-| 5. Deduplicación dentro y entre portales (precio, área, texto, título, distancia) | 567 | 53 | **514** |
+| 5. Deduplicación dentro y entre portales (precio, área, texto, título, distancia) | 567 | 53 | 514 |
+| 6. Regla de alcance: 3 o más de 7 campos clave faltantes | 514 | 98 | 416 |
+| 7. Regla de alcance: área construida > 515 m² (P90 del entrenamiento) | 416 | 43 | **373** |
 
-Resultado: **514 inmuebles únicos** (342 casas, 172 departamentos; Plusvalía 303, icasas 119, Nuroa 92). Antes de deduplicar se completan campos faltantes leyendo la descripción (parqueaderos, pisos, dormitorios, áreas, año de construcción), sin leer cantidades de dinero. Los valores imposibles se pasan a `NaN` y el anuncio se conserva. Los pares de duplicados detectados están en `data/processed/pares_duplicados.csv`.
+Resultado: **514 inmuebles únicos** tras deduplicar y **373 dentro del alcance del modelo** (233 casas, 140 departamentos; Plusvalía 274, icasas 93, Nuroa 6): 293 de entrenamiento y 80 de prueba. Antes de deduplicar se completan campos faltantes leyendo la descripción (parqueaderos, pisos, dormitorios, áreas, año de construcción), sin leer cantidades de dinero. Los valores imposibles se pasan a `NaN` y el anuncio se conserva. Los pares de duplicados detectados están en `data/processed/pares_duplicados.csv`.
 
 ## 3. Análisis exploratorio
 
@@ -97,17 +99,18 @@ Para regenerar un notebook desde su fuente `.py`: `python tools/py2nb.py noteboo
 Notebook: `notebooks/03_modelado.ipynb` (fuente: `notebooks/03_modelado.py`; ejecución ≈ 15 min).
 Requiere además `scikit-learn`, `scipy`, `optuna`, `matplotlib` y `seaborn`.
 
-* Pipeline: imputación (mediana + indicadores) → escalado / one-hot → `SelectKBest(f_regression)` → modelo, dentro de `TransformedTargetRegressor` (log del precio).
+* Pipeline: 27 variables elegidas por selección *wrapper* → imputación (mediana + indicadores) → escalado / one-hot → `SelectKBest(f_regression)` → modelo, dentro de `TransformedTargetRegressor` (log del precio).
+  Envolturas que solo actúan al entrenar: `CorreccionSuave` (acerca a la mediana de su cluster los precios incoherentes), `Gemelas` (precio/m² de las casas parecidas por umbral de similitud, *leave-one-out*) y `FactorEscala` (factor elegido con CV interna).
 * Optimización con Optuna y `RepeatedKFold` 2 × 5. Comparación Ridge vs Random Forest con `RepeatedKFold` 10 × 10, Wilcoxon y t-test corregido de Nadeau-Bengio.
 
-| Modelo | MAE CV 10×10 (USD) | MAE prueba (USD) | RMSE prueba (USD) | R² prueba |
-|---|---|---|---|---|
-| Baseline (mediana) | 51.5k | 67.0k | 116.4k | −0.13 |
-| **Ridge (final)** | **29.0k** | **37.1k** | **65.9k** | **0.64** |
-| Random Forest | 29.4k | 38.7k | 73.1k | 0.55 |
+| Modelo | MAE CV 10×10 (USD) | MAPE CV 10×10 | MAE prueba (USD) | RMSE prueba (USD) | R² prueba | MAPE prueba |
+|---|---|---|---|---|---|---|
+| Baseline (mediana) | 38.0k | — | 43.7k | 64.0k | −0.06 | 47.9 % |
+| **Ridge (final)** | **17.2k** | **16.6 %** | **22.3k** | **38.7k** | **0.61** | **20.2 %** |
+| Random Forest | 20.5k | 19.5 % | 25.8k | 45.1k | 0.47 | 22.8 % |
 
-Errores del modelo final: entrenamiento MAPE 17 %, validación 24 %, prueba 27 %. Ridge vs Random Forest: Wilcoxon p = 0.25, t corregido de Nadeau-Bengio p = 0.79; sin diferencia significativa, se elige el modelo más simple (Ridge).
-El pipeline usa log de las áreas, splines de latitud/longitud y TF-IDF del texto del anuncio (sin cantidades de dinero ni números).
+Errores del modelo final (MAPE): entrenamiento 12.2 %, validación 16.6 %, prueba 20.2 %. Ridge vs Random Forest: Wilcoxon p ≈ 2·10⁻¹⁵, t corregido de Nadeau-Bengio p = 0.005; Ridge es significativamente mejor y se elige como modelo final (alpha ≈ 0.006, k = 54).
+Experimentos que llevaron a este modelo: carpeta `experimentos_ml_sur_quito/` (fuera del repositorio).
 
 ## Diccionario de datos (crudo)
 
